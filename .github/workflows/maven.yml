@@ -77,7 +77,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential zlib1g-dev libgtk-3-dev libxtst-dev \
-            libgl1-mesa-dev libpango1.0-dev xvfb fakeroot
+            libgl1-mesa-dev libxxf86vm-dev libpango1.0-dev xvfb fakeroot
 
       # Installer version: the tag without "v", manually started the one of pom.xml
       - name: Version

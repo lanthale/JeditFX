@@ -80,10 +80,13 @@ echo "== jpackage: application image"
 # copies the native executable and the shared libraries next to it
 install_native() {
     local dir=$1
+    # jpackage creates its launcher read-only on Windows: remove it first
+    rm -f "$dir/$EXE"
     cp "$NATIVE/$EXE" "$dir/$EXE"
     chmod +x "$dir/$EXE"
     shopt -s nullglob
     for lib in "$NATIVE"/*.dylib "$NATIVE"/*.so "$NATIVE"/*.dll; do
+        rm -f "$dir/$(basename "$lib")"
         cp "$lib" "$dir/"
     done
     shopt -u nullglob
