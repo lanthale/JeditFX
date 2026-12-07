@@ -15,7 +15,6 @@
         <app.name>JeditFX</app.name>        
         <maven.build.timestamp.format>yy.ww.WWkkmm</maven.build.timestamp.format>
         <app.version>1.0.9</app.version>        
-        <jvm.modules>java.base,jdk.management,java.naming,java.sql,java.transaction.xa,java.xml,jdk.unsupported,java.management,java.datatransfer,java.desktop,java.security.jgss,java.xml.crypto,jdk.javadoc,javafx.media,javafx.controls,javafx.fxml,javafx.graphics,javafx.base,javafx.swing,jfx.incubator.richtext,jfx.incubator.input,java.logging,jdk.charsets,java.net.http,java.prefs,jdk.crypto.ec,jdk.crypto.cryptoki,jdk.localedata,java.compiler,jdk.net,java.instrument,java.scripting,java.rmi</jvm.modules>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <!-- Java 25: JavaFX 27 needs 25, and GraalVM 25 builds the native image -->
         <maven.compiler.source>25</maven.compiler.source>
@@ -117,19 +116,6 @@
     </dependencies>
 
     <build>
-        <resources>
-            <resource>
-                <!-- Here we are processing the platform-specific jpackage command files, adding in Maven
-                properties for configuration. -->
-                <directory>${project.basedir}/src/packaging</directory>
-                <filtering>true</filtering>
-                <targetPath>${project.build.directory}/packaging</targetPath>
-            </resource>
-            <!-- Add the default resource path back in - by overriding above it disables the default -->
-            <resource>
-                <directory>${project.basedir}/src/main/resources</directory>
-            </resource>
-        </resources>
 
         <plugins>
             <plugin>
@@ -342,92 +328,6 @@
         </plugins>
     </reporting>
     <profiles>
-        <!-- We use the built-in Maven profile activation system to set the platform property.
-       These properties are then use to build the directory paths to the platform specific resources.
-       It would be great if Maven automatically added the os family as a property by default
-        -->
-        <profile>
-            <id>unix-active</id>
-            <activation>
-                <os>
-                    <family>unix</family>
-                </os>
-            </activation>
-            <properties>
-                <platform>linux</platform>
-            </properties>
-        </profile>
-        <profile>
-            <id>windows-active</id>
-            <activation>
-                <os>
-                    <family>windows</family>
-                </os>
-            </activation>
-            <properties>
-                <platform>win</platform>
-            </properties>
-        </profile>
-        <profile>
-            <id>mac-active</id>
-            <activation>
-                <os>
-                    <family>mac</family>
-                </os>
-            </activation>
-            <properties>
-                <platform>mac</platform>
-            </properties>
-        </profile>
-        <profile>
-            <id>package</id>
-            <build>
-                <plugins>
-                    <plugin>
-                        <!-- https://github.com/wiverson/jtoolprovider-plugin -->
-                        <groupId>io.github.wiverson</groupId>
-                        <artifactId>jtoolprovider-plugin</artifactId>
-                        <version>1.0.34</version>
-                        <executions>                    
-                            <execution>
-                                <id>jlink</id>
-                                <phase>package</phase>
-                                <goals>
-                                    <goal>java-tool</goal>
-                                </goals>
-                                <configuration>
-                                    <toolName>jlink</toolName>
-                                    <removeDirectories>${project.build.directory}/jvm-image/</removeDirectories>
-                                    <modulePath>${project.basedir}/jmods/${os.detected.classifier}-javafx/javafx-jmods-${javafx.version}/
-                                    </modulePath>
-                                    <addModules>${jvm.modules}</addModules>
-                                    <output>${project.build.directory}/jvm-image</output>
-                                    <args>
-                                        <arg>--strip-native-commands</arg>
-                                        <arg>--no-header-files</arg>
-                                        <arg>--strip-debug</arg>
-                                        <arg>--no-man-pages</arg>
-                                        <arg>--compress=zip-6</arg>
-                                    </args>
-                                </configuration>
-                            </execution>                  
-                            <execution>
-                                <id>jpackage</id>
-                                <phase>package</phase>
-                                <goals>
-                                    <goal>java-tool</goal>
-                                </goals>
-                                <configuration>
-                                    <toolName>jpackage</toolName>
-                                    <removeDirectories>${project.build.directory}/installer-work</removeDirectories>
-                                    <args>@${project.build.directory}/packaging/${platform}-jpackage.txt</args>
-                                </configuration>
-                            </execution>
-                        </executions>
-                    </plugin>
-                </plugins>
-            </build>
-        </profile>
         <profile>
             <!-- Native build: mvn -Pnative package
                  GraalVM native image with statically linked JavaFX (StaticFX),

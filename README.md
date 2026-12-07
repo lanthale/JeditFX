@@ -1,28 +1,62 @@
 # JeditFX
-JeditFX is a very lightweight texteditor written in JavaFX similar to Notepad on Windows or Textedit on OSX.
-The purpose was to do a small demo app in javafx for opening large files.
-The app uses in the background RichtextFX which is a great component handling the heap memory in a very good manner.
+JeditFX is a lightweight, fast-starting text editor written in JavaFX, similar to Notepad on Windows or TextEdit on macOS.
+Its focus is opening and editing very large files, far larger than the available memory.
 
-Actually the editor can handle files as big as the RAM is. Some source is already there to extend this function to limitless file size. 
+The name is derived from jEdit, which always had trouble with large files because of the limits of Swing.
 
-The name JeditFX is derived from Jedit but is far from being Jedit with a nicer GUI. Maybe sometimes in the future it will be there but actually it is only a simple text editor with undo support. Originally I had always trouble with Jedit and large files which I do not think they can fix soon because of the limitation of the Swing framework in this regard.
+![JeditFX](jeditfx_screenshot.png)
 
-Commented out in the maven file is also the compiling with GraalVM. Basically functional but there are issues with the keyboard shortcuts and therefore I decided to go with JPackage option. To build you need JDK14 because of the jpackage and the faster startup time.
+## Features
+- Opens files of any size without loading them into memory: the file is indexed in the background
+  (only a sparse line index is kept) and the part already indexed can be viewed immediately
+- Edits are kept in a piece table on top of the original file; saving writes unchanged parts as raw byte copies
+- Very long lines (e.g. minified JSON) are split into soft segments, so even a single 500 MB line stays responsive;
+  the gutter shows the real line numbers
+- Files with more than ~2.1 billion lines are opened read-only up to that limit
+- Several files in tabs, with a marker for unsaved changes
+- Encoding detection (UTF-8/16/32 with and without BOM, single- and multi-byte charsets)
+- Search with highlighting and next/previous, running in the background over the whole file
+- Syntax highlighting: Java, JavaScript/TypeScript, C/C++/C#, XML/HTML, JSON, CSS, SQL, Python, Shell,
+  Properties/INI/YAML, log files
+- macOS: opening files from the Finder ("Open With", double click) and by dropping them on the Dock icon
 
-Let me know if I violete against any copyright things from other projects and I will remove them.
+The editor is based on the `CodeArea` of the JavaFX 27 incubator module `jfx.incubator.richtext`.
 
-What is working:
-- Opening of very large files without loading the file into the memory. Memory consumtion stay's at 200 mb independent of the file size
-- Save/load file 
-- Encoding detection of the file
-- Search/highlight text
+## Download
+Installers (DMG for macOS on Apple Silicon, MSI for Windows, DEB for Linux) are attached to the
+[releases](https://github.com/lanthale/JeditFX/releases).
 
+The installers contain a GraalVM native image, so no Java installation is needed and the editor starts in well under a second.
 
-Open Topics:
-- Support scrolling in a very large text file including search/find without loading the whole file
-- Syntax highlighting of various languages are missing
-- Auto intend is missing
-- Format of text accoring to the language features used in the file
+## Building
+Requirements: Maven and [Oracle GraalVM](https://www.graalvm.org/) 25.0.5 (Java 25) as `JAVA_HOME`.
+For Windows, the native image needs the Visual Studio build tools and the MSI needs the WiX Toolset;
+for Linux, the GTK 3 development packages.
 
-Download of the actual version:
-https://github.com/lanthale/JeditFX/releases/tag/v1.0.1
+Run the editor on the JVM:
+```
+mvn javafx:run
+```
+
+Run the tests:
+```
+mvn test
+```
+
+Build the native installer for the current platform (DMG, MSI or DEB in `target/`):
+```
+mvn -Pnative package
+```
+The native profile compiles the application with GraalVM `native-image`, linking JavaFX statically
+([StaticFX](https://github.com/HebiRobotics/StaticFX)), and then packages the executable with `jpackage`
+(`src/native/native-package.sh`). Start the executable with `-Djeditfx.selftest=true <files>` to check
+that it opens the files and exits.
+
+The GitHub workflow builds, tests and packages the installers for all three platforms when a tag is pushed
+and attaches them to the release of that tag.
+
+## Open topics
+- Auto indent
+- Formatting according to the language of the file
+
+Let me know if I violate any copyright of other projects and I will remove it.
