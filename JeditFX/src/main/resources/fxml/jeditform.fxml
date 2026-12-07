@@ -35,6 +35,7 @@
 <?import javafx.scene.control.MenuItem?>
 <?import javafx.scene.control.ProgressBar?>
 <?import javafx.scene.control.Separator?>
+<?import javafx.scene.control.SeparatorMenuItem?>
 <?import javafx.scene.control.Tab?>
 <?import javafx.scene.control.TabPane?>
 <?import javafx.scene.control.TextField?>
@@ -57,8 +58,22 @@
               <menus>
                 <Menu mnemonicParsing="false" text="File">
                   <items>
-                        <MenuItem mnemonicParsing="false" onAction="#openFileAction" text="Open" />
-                        <MenuItem mnemonicParsing="false" onAction="#saveFileAction" text="Save" />
+                        <MenuItem mnemonicParsing="false" onAction="#newFileAction" text="New">
+                           <accelerator>
+                              <KeyCodeCombination alt="UP" code="N" control="UP" meta="UP" shift="UP" shortcut="DOWN" />
+                           </accelerator></MenuItem>
+                        <MenuItem mnemonicParsing="false" onAction="#openFileAction" text="Open…">
+                           <accelerator>
+                              <KeyCodeCombination alt="UP" code="O" control="UP" meta="UP" shift="UP" shortcut="DOWN" />
+                           </accelerator></MenuItem>
+                        <MenuItem mnemonicParsing="false" onAction="#saveFileAction" text="Save">
+                           <accelerator>
+                              <KeyCodeCombination alt="UP" code="S" control="UP" meta="UP" shift="UP" shortcut="DOWN" />
+                           </accelerator></MenuItem>
+                        <MenuItem mnemonicParsing="false" onAction="#saveAsFileAction" text="Save As…">
+                           <accelerator>
+                              <KeyCodeCombination alt="UP" code="S" control="UP" meta="UP" shift="DOWN" shortcut="DOWN" />
+                           </accelerator></MenuItem>
                         <MenuItem mnemonicParsing="false" onAction="#closeFileAction" text="Close" />
                     <MenuItem mnemonicParsing="false" onAction="#exit" text="Exit">
                            <accelerator>
@@ -68,12 +83,21 @@
                 </Menu>
                 <Menu mnemonicParsing="false" text="Edit">
                   <items>
-                        <MenuItem mnemonicParsing="false" text="Cut" />
-                        <MenuItem mnemonicParsing="false" text="Copy" />
-                        <MenuItem mnemonicParsing="false" text="Paste" />
-                    <MenuItem mnemonicParsing="false" text="Delete" />
+                        <MenuItem mnemonicParsing="false" onAction="#undoAction" text="Undo" />
+                        <MenuItem mnemonicParsing="false" onAction="#redoAction" text="Redo" />
+                        <SeparatorMenuItem mnemonicParsing="false" />
+                        <MenuItem mnemonicParsing="false" onAction="#cutAction" text="Cut" />
+                        <MenuItem mnemonicParsing="false" onAction="#copyAction" text="Copy" />
+                        <MenuItem mnemonicParsing="false" onAction="#pasteAction" text="Paste" />
+                    <MenuItem mnemonicParsing="false" onAction="#deleteAction" text="Delete" />
+                        <MenuItem mnemonicParsing="false" onAction="#selectAllAction" text="Select All" />
+                        <SeparatorMenuItem mnemonicParsing="false" />
+                        <MenuItem mnemonicParsing="false" onAction="#findAction" text="Find…" />
+                        <MenuItem mnemonicParsing="false" onAction="#findNextAction" text="Find Next (F3)" />
+                        <MenuItem mnemonicParsing="false" onAction="#findPreviousAction" text="Find Previous (Shift+F3)" />
                   </items>
                 </Menu>
+                <Menu fx:id="syntaxMenu" mnemonicParsing="false" text="Syntax" />
                 <Menu mnemonicParsing="false" text="Help">
                   <items>
                     <MenuItem mnemonicParsing="false" text="About" />
@@ -85,7 +109,7 @@
                <children>
                   <ToolBar prefHeight="45.0" prefWidth="517.0" HBox.hgrow="ALWAYS">
                      <items>
-                        <Button mnemonicParsing="false" prefHeight="33.0">
+                        <Button mnemonicParsing="false" onAction="#newFileAction" prefHeight="33.0">
                            <graphic>
                               <FontIcon fill="#6e6d6d" iconLiteral="fa-file" iconSize="24" />
                            </graphic>
@@ -108,7 +132,7 @@
                         <HBox alignment="CENTER" prefHeight="33.0" spacing="5.0">
                            <children>
                               <FontIcon fill="#6e6d6d" iconLiteral="fa-search" HBox.hgrow="NEVER" />
-                              <TextField fx:id="searchField" onKeyPressed="#searchAction" HBox.hgrow="ALWAYS" />
+                              <TextField fx:id="searchField" onKeyPressed="#searchAction" promptText="Search (Enter)" HBox.hgrow="ALWAYS" />
                               <HBox alignment="CENTER">
                                  <children>
                                     <Button mnemonicParsing="false" onAction="#ScrollPrevAction">
@@ -168,15 +192,7 @@
                   </ToolBar>
                </children>
             </HBox>
-            <TabPane fx:id="tabbedPane" prefHeight="292.0" prefWidth="600.0" tabClosingPolicy="UNAVAILABLE" VBox.vgrow="ALWAYS">
-              <tabs>
-                <Tab text="Untitled Tab 1">
-                     <content>
-                        <StackPane fx:id="mainview" prefHeight="150.0" prefWidth="200.0" />
-                     </content>
-                  </Tab>
-              </tabs>
-            </TabPane>
+            <TabPane fx:id="tabbedPane" prefHeight="292.0" prefWidth="600.0" tabClosingPolicy="ALL_TABS" VBox.vgrow="ALWAYS" />
             <HBox prefHeight="27.0" prefWidth="600.0" style="-fx-border-color: lightgrey;">
                <children>
                   <StackPane fx:id="progressInfo" prefHeight="25.0" prefWidth="204.0">

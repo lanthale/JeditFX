@@ -11,15 +11,23 @@
     <description>JeditFX is a simple editor like notepad but support for very large files</description>
 
     <properties>        
-        <main-class>at.itarchitects.jeditfx.App</main-class>        
+        <main-class>at.itarchitects.jeditfx.Main</main-class>        
         <app.name>JeditFX</app.name>        
         <maven.build.timestamp.format>yy.ww.WWkkmm</maven.build.timestamp.format>
         <app.version>1.0.9</app.version>        
         <jvm.modules>java.base,jdk.management,java.naming,java.sql,java.transaction.xa,java.xml,jdk.unsupported,java.management,java.datatransfer,java.desktop,java.security.jgss,java.xml.crypto,jdk.javadoc,javafx.media,javafx.controls,javafx.fxml,javafx.graphics,javafx.base,javafx.swing,jfx.incubator.richtext,jfx.incubator.input,java.logging,jdk.charsets,java.net.http,java.prefs,jdk.crypto.ec,jdk.crypto.cryptoki,jdk.localedata,java.compiler,jdk.net,java.instrument,java.scripting,java.rmi</jvm.modules>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-        <maven.compiler.source>24</maven.compiler.source>
-        <maven.compiler.target>24</maven.compiler.target>        
-        <javafx.version>25-ea+18</javafx.version>
+        <!-- Java 25: JavaFX 27 needs 25, and GraalVM 25 builds the native image -->
+        <maven.compiler.source>25</maven.compiler.source>
+        <maven.compiler.target>25</maven.compiler.target>
+        <maven.compiler.release>25</maven.compiler.release>
+        <!-- must match a jfx-static-libs release exactly (StaticFX native build) -->
+        <javafx.version>27.0.1</javafx.version>
+        <staticfx.feature.version>1.1.1</staticfx.feature.version>
+        <staticfx.libs.version>27.0.1</staticfx.libs.version>
+        <reachability.version>1.0.0-RC5</reachability.version>
+        <native.maven.plugin.version>1.1.20</native.maven.plugin.version>
+        <junit.version>5.11.4</junit.version>
         <!-- unique UUID via https://www.uuidgenerator.net -->
         <windows.upgrade.uuid>3559e02e-f0f5-4bdf-ac71-a839a33f6b7e</windows.upgrade.uuid>
         <!-- This is used to set many user-visible fields in the Windows Installer. See win-jpackage.txt -->
@@ -92,7 +100,20 @@
             <groupId>org.openjfx</groupId>
             <artifactId>jfx-incubator-input</artifactId>
             <version>${javafx.version}</version>
-        </dependency>        
+        </dependency>
+        <dependency>
+            <!-- compile time annotations that generate GraalVM reachability metadata -->
+            <groupId>us.hebi.graalvm</groupId>
+            <artifactId>reachability-annotations</artifactId>
+            <version>${reachability.version}</version>
+            <scope>provided</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <version>${junit.version}</version>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 
     <build>
@@ -142,7 +163,8 @@
                         <goals>
                             <goal>copy-dependencies</goal>
                         </goals>
-                        <configuration>                            
+                        <configuration>
+                            <includeScope>runtime</includeScope>
                             <excludeGroupIds>org.openjfx</excludeGroupIds>
                         </configuration>
                     </execution>
@@ -153,60 +175,6 @@
                 <artifactId>maven-jar-plugin</artifactId>
                 <configuration>
                     <outputDirectory>${project.build.directory}/dependency</outputDirectory>
-                </configuration>
-            </plugin>
-            <plugin>
-                <groupId>com.gluonhq</groupId>
-                <artifactId>gluonfx-maven-plugin</artifactId>
-                <version>1.0.26</version>
-                <configuration>
-                    <target>host</target>
-                    <mainClass>${main-class}</mainClass>
-                    <bundlesList></bundlesList>
-                    <resourcesList></resourcesList>
-                    <reflectionList></reflectionList>
-                    <jniList></jniList>
-                    <attachList></attachList>
-                    <nativeImageArgs>
-                        <arg>--add-exports=javafx.graphics/com.sun.glass.ui=ALL-UNNAMED --add-opens=javafx.graphics/javafx.scene=org.controlsfx.controls</arg>                        
-                    </nativeImageArgs>
-                    <linkerArgs></linkerArgs>
-                    <runtimeArgs></runtimeArgs>
-                    <verbose>false</verbose>
-                    <graalvmHome>/Library/Java/graalvm-java23-darwin-aarch64-gluon-23+25.1-dev/Contents/Home</graalvmHome>
-                    <javaStaticSdkVersion></javaStaticSdkVersion>
-                    <javafxStaticSdkVersion></javafxStaticSdkVersion>
-                    <enableSWRendering>false</enableSWRendering>
-                    <remoteHostName></remoteHostName>
-                    <remoteDir></remoteDir>
-                    <appIdentifier></appIdentifier>
-                    <releaseConfiguration>
-                        <!-- all targets -->
-                        <packageType>app</packageType>
-                        <description></description>
-                        <vendor></vendor>
-                        <!-- macOS -->
-                        <macAppStore></macAppStore>
-                        <macSigningUserName></macSigningUserName>
-                        <macAppCategory></macAppCategory>
-                        <!-- macOS/iOS -->
-                        <bundleName>${app.name}</bundleName>
-                        <bundleVersion>${app.version}</bundleVersion>
-                        <bundleShortVersion>${app.version}</bundleShortVersion>
-                        <providedSigningIdentity></providedSigningIdentity>
-                        <providedProvisioningProfile></providedProvisioningProfile>
-                        <skipSigning>true</skipSigning>
-                        <!-- iOS Simulator -->
-                        <simulatorDevice></simulatorDevice>
-                        <!-- Android -->
-                        <appLabel></appLabel>
-                        <versionCode>1</versionCode>
-                        <versionName>1.0</versionName>
-                        <providedKeyStorePath>${android-keystore-path}</providedKeyStorePath>
-                        <providedKeyStorePassword>${android-keystore-password}</providedKeyStorePassword>
-                        <providedKeyAlias>${android-key-alias}</providedKeyAlias>
-                        <providedKeyAliasPassword>${android-key-password}</providedKeyAliasPassword>
-                    </releaseConfiguration>
                 </configuration>
             </plugin>
             <plugin>
@@ -294,7 +262,20 @@
                 <plugin>
                     <groupId>org.apache.maven.plugins</groupId>
                     <artifactId>maven-compiler-plugin</artifactId>
-                    <version>3.8.1</version>                                      
+                    <version>3.13.0</version>
+                    <configuration>
+                        <annotationProcessorPaths>
+                            <path>
+                                <groupId>us.hebi.graalvm</groupId>
+                                <artifactId>reachability-processor</artifactId>
+                                <version>${reachability.version}</version>
+                            </path>
+                        </annotationProcessorPaths>
+                        <compilerArgs>
+                            <arg>-Aproject=${project.groupId}/${project.artifactId}</arg>
+                            <arg>-Areachability.outputFormat=1.0.0</arg>
+                        </compilerArgs>
+                    </configuration>
                 </plugin>
                 <plugin>
                     <groupId>org.apache.maven.plugins</groupId>
@@ -330,7 +311,7 @@
                 <plugin>
                     <groupId>org.apache.maven.plugins</groupId>
                     <artifactId>maven-surefire-plugin</artifactId>
-                    <version>3.0.0-M5</version>
+                    <version>3.5.2</version>
                 </plugin>
             </plugins>
         </pluginManagement>
@@ -440,6 +421,95 @@
                                     <toolName>jpackage</toolName>
                                     <removeDirectories>${project.build.directory}/installer-work</removeDirectories>
                                     <args>@${project.build.directory}/packaging/${platform}-jpackage.txt</args>
+                                </configuration>
+                            </execution>
+                        </executions>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+        <profile>
+            <!-- Native build: mvn -Pnative package
+                 GraalVM native image with statically linked JavaFX (StaticFX),
+                 then jpackage turns it into a DMG / MSI / DEB with icon. -->
+            <id>native</id>
+            <dependencies>
+                <dependency>
+                    <groupId>us.hebi.graalvm</groupId>
+                    <artifactId>jfx-static-feature</artifactId>
+                    <version>${staticfx.feature.version}</version>
+                </dependency>
+                <dependency>
+                    <groupId>us.hebi.graalvm</groupId>
+                    <artifactId>jfx-static-libs</artifactId>
+                    <version>${staticfx.libs.version}</version>
+                    <scope>runtime</scope>
+                </dependency>
+            </dependencies>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.graalvm.buildtools</groupId>
+                        <artifactId>native-maven-plugin</artifactId>
+                        <version>${native.maven.plugin.version}</version>
+                        <extensions>true</extensions>
+                        <executions>
+                            <execution>
+                                <id>build-native</id>
+                                <goals>
+                                    <goal>compile-no-fork</goal>
+                                </goals>
+                                <phase>package</phase>
+                            </execution>
+                        </executions>
+                        <configuration>
+                            <imageName>${app.name}</imageName>
+                            <mainClass>${main-class}</mainClass>
+                            <outputDirectory>${project.build.directory}/native</outputDirectory>
+                            <!-- all metadata comes from StaticFX and the reachability annotations -->
+                            <metadataRepository>
+                                <enabled>false</enabled>
+                            </metadataRepository>
+                            <buildArgs>
+                                <buildArg>-march=compatibility</buildArg>
+                                <!-- the -H options below are experimental -->
+                                <buildArg>-H:+UnlockExperimentalVMOptions</buildArg>
+                                <buildArg>-H:+ReportExceptionStackTraces</buildArg>
+                                <!-- the encoding detection may report any charset -->
+                                <buildArg>-H:+AddAllCharsets</buildArg>
+                                <!-- ikonli-core lists its internal resolver as IkonHandler
+                                     service; it has no font and breaks IkonResolver -->
+                                <buildArg>-H:ServiceLoaderFeatureExcludeServiceProviders=org.kordamp.ikonli.IkonliIkonResolver</buildArg>
+                                <!-- MacOpenFiles (Finder / Dock open requests) uses the FFM API -->
+                                <buildArg>-H:+ForeignAPISupport</buildArg>
+                                <buildArg>--enable-native-access=ALL-UNNAMED</buildArg>
+                            </buildArgs>
+                        </configuration>
+                    </plugin>
+                    <plugin>
+                        <groupId>org.codehaus.mojo</groupId>
+                        <artifactId>exec-maven-plugin</artifactId>
+                        <version>3.5.0</version>
+                        <executions>
+                            <execution>
+                                <id>native-installer</id>
+                                <phase>package</phase>
+                                <goals>
+                                    <goal>exec</goal>
+                                </goals>
+                                <configuration>
+                                    <executable>bash</executable>
+                                    <arguments>
+                                        <argument>${project.basedir}/src/native/native-package.sh</argument>
+                                        <argument>${project.basedir}</argument>
+                                        <argument>${project.build.directory}</argument>
+                                        <argument>${app.name}</argument>
+                                        <argument>${app.version}</argument>
+                                        <argument>${windows.vendor}</argument>
+                                        <argument>${project.description}</argument>
+                                        <argument>${project.build.finalName}.jar</argument>
+                                        <argument>${main-class}</argument>
+                                    </arguments>
                                 </configuration>
                             </execution>
                         </executions>

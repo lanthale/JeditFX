@@ -11,7 +11,7 @@
                 
             </goals>
             <properties>
-                <exec.args>-classpath %classpath at.itarchitects.jeditfx.App</exec.args>
+                <exec.args>-classpath %classpath at.itarchitects.jeditfx.Main</exec.args>
                 <exec.executable>java</exec.executable>
             </properties>
         </action>

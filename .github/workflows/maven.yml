@@ -1,172 +1,101 @@
-# This workflow will build a Java project with Maven
-# For more information see: https://help.github.com/actions/language-and-framework-guides/building-and-testing-java-with-maven
+# Builds JeditFX as GraalVM native image (JavaFX statically linked with
+# StaticFX) and packages it with jpackage into DMG / MSI / DEB.
+#
+#   GraalVM compile -> native image -> self test -> jpackage installer -> release asset
+#
+# Runs for tags (uploads the installers to the release of the tag) and can be
+# started manually (installers are kept as workflow artifacts).
 
-name: Java CI with Maven
+name: Native build
 
 on:
   push:
     tags:
-    - '*'
+      - '*'
+  workflow_dispatch:
+
+env:
+  # must match the GraalVM line supported by jfx-static-feature (see pom.xml)
+  GRAALVM_JAVA_VERSION: '25.0.5'
 
 jobs:
-  build-osx:
-    
-    runs-on: macos-13
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            name: macos-aarch64
+            installer: JeditFX/target/*.dmg
+          - os: windows-2022
+            name: windows-x64
+            installer: JeditFX/target/*.msi
+          - os: ubuntu-22.04
+            name: linux-x64
+            installer: JeditFX/target/*.deb
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
 
     steps:
-    - uses: actions/checkout@v4
-    - name: Set up JDK 24
-      uses: actions/setup-java@v4
-      with:
-        distribution: 'temurin' # See 'Supported distributions' for available options
-        java-version: '24'
-        architecture: 'x64' # defaults to 'x64'
-        cache: 'maven'
+      - uses: actions/checkout@v4
 
-    - name: Cache Maven packages
-      uses: actions/cache@v4
-      with:
-        path: ~/.m2
-        key: ${{ runner.os }}-m2-${{ hashFiles('**/pom.xml') }}
-        restore-keys: ${{ runner.os }}-m2
+      - name: Set up GraalVM
+        uses: graalvm/setup-graalvm@v1
+        with:
+          java-version: ${{ env.GRAALVM_JAVA_VERSION }}
+          distribution: 'graalvm'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          cache: 'maven'
 
-    - name: Build with Maven
-      run: mvn clean install -Ppackage -f JeditFX/pom.xml
-        
-    - name: Get release
-      id: get_release
-      uses: bruceadams/get-release@v1.3.2
-      env:
-        GITHUB_TOKEN: ${{ github.token }}
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential zlib1g-dev libgtk-3-dev libxtst-dev \
+            libgl1-mesa-dev libpango1.0-dev xvfb fakeroot
 
-    - name: Upload Release Asset OSX
-      id: upload-release-asset 
-      uses: csexton/release-asset-action@v3
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      with:
-        pattern: JeditFX/target/*.dmg
-        release-url: ${{ steps.get_release.outputs.upload_url }} # This pulls from the CREATE RELEASE step above, referencing it's ID to get its outputs object, which include a `upload_url`. See this blog post for more info: https://jasonet.co/posts/new-features-of-github-actions/#passing-data-to-future-steps 
-        github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Unit tests
+        run: mvn -B test -f JeditFX/pom.xml
 
-  build-osx-arm:
-    
-    runs-on: macos-latest
+      - name: Native image
+        run: mvn -B -Pnative -DskipTests -Dexec.skip package -f JeditFX/pom.xml
 
-    steps:
-    - uses: actions/checkout@v4
-    - name: Set up JDK 24
-      uses: actions/setup-java@v4
-      with:
-        distribution: 'temurin' # See 'Supported distributions' for available options
-        java-version: '24'
-        architecture: 'aarch64' # defaults to 'x64'
-        cache: 'maven'
+      - name: Self test of the native executable
+        run: |
+          printf 'public class Hello {\n  // native self test\n}\n' > selftest.java
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            xvfb-run -a JeditFX/target/native/JeditFX -Djeditfx.selftest=true selftest.java
+          elif [ "$RUNNER_OS" = "Windows" ]; then
+            JeditFX/target/native/JeditFX.exe -Djeditfx.selftest=true selftest.java
+          else
+            JeditFX/target/native/JeditFX -Djeditfx.selftest=true selftest.java
+          fi
 
-    - name: Cache Maven packages
-      uses: actions/cache@v4
-      with:
-        path: ~/.m2
-        key: ${{ runner.os }}-m2-${{ hashFiles('**/pom.xml') }}
-        restore-keys: ${{ runner.os }}-m2
+      - name: Installer (jpackage)
+        run: mvn -B -Pnative -DskipTests exec:exec@native-installer -f JeditFX/pom.xml
 
-    - name: Build with Maven
-      run: mvn clean install -Ppackage -f JeditFX/pom.xml
-        
-    - name: Get release
-      id: get_release
-      uses: bruceadams/get-release@v1.3.2
-      env:
-        GITHUB_TOKEN: ${{ github.token }}
+      - name: Rename installer with platform
+        run: for f in ${{ matrix.installer }}; do mv "$f" "JeditFX/target/JeditFX-${{ github.ref_name }}-${{ matrix.name }}.${f##*.}"; done
 
-    - name: Build with Maven
-      run: for f in JeditFX/target/*.dmg; do mv "$f" "$(echo "$f" | sed s/JeditFX-/JeditFX_aarch64-/)"; done
-      
-    - name: Upload Release Asset OSX
-      id: upload-release-asset 
-      uses: csexton/release-asset-action@v3
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      with:
-        pattern: JeditFX/target/*.dmg
-        release-url: ${{ steps.get_release.outputs.upload_url }} # This pulls from the CREATE RELEASE step above, referencing it's ID to get its outputs object, which include a `upload_url`. See this blog post for more info: https://jasonet.co/posts/new-features-of-github-actions/#passing-data-to-future-steps 
-        github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Keep installer as artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: JeditFX-${{ matrix.name }}
+          path: ${{ matrix.installer }}
 
-  build-win:
+      - name: Get release
+        if: startsWith(github.ref, 'refs/tags/')
+        id: get_release
+        uses: bruceadams/get-release@v1.3.2
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
 
-    runs-on: windows-latest
-
-    steps:
-    - uses: actions/checkout@v4
-    - name: Set up JDK 24
-      uses: actions/setup-java@v4
-      with:
-        distribution: 'temurin' # See 'Supported distributions' for available options
-        java-version: '24'
-        architecture: 'x64' # defaults to 'x64'
-        cache: 'maven'
-
-    - name: Cache Maven packages
-      uses: actions/cache@v3
-      with:
-        path: ~/.m2
-        key: ${{ runner.os }}-m2-${{ hashFiles('**/pom.xml') }}
-        restore-keys: ${{ runner.os }}-m2
-
-    - name: Build with Maven
-      run: mvn clean install -Ppackage -f JeditFX/pom.xml
-    - name: Get release
-      id: get_release
-      uses: bruceadams/get-release@v1.3.2
-      env:
-        GITHUB_TOKEN: ${{ github.token }}
-    
-    - name: Upload Release Asset Win
-      id: upload-release-asset 
-      uses: csexton/release-asset-action@v3
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      with:
-        pattern: JeditFX\target\*.msi
-        release-url: ${{ steps.get_release.outputs.upload_url }}
-        github-token: ${{ secrets.GITHUB_TOKEN }}
-
-
-  build-linux:
-
-    runs-on: ubuntu-latest
-
-    steps:
-    - uses: actions/checkout@v4
-    - name: Set up JDK 24
-      uses: actions/setup-java@v4
-      with:
-        distribution: 'temurin' # See 'Supported distributions' for available options
-        java-version: '24'
-        architecture: 'x64' # defaults to 'x64'
-        cache: 'maven'
-
-    - name: Cache Maven packages
-      uses: actions/cache@v4
-      with:
-        path: ~/.m2
-        key: ${{ runner.os }}-m2-${{ hashFiles('**/pom.xml') }}
-        restore-keys: ${{ runner.os }}-m2
-
-    - name: Build with Maven
-      run: mvn clean install -Ppackage -f JeditFX/pom.xml
-    - name: Get release
-      id: get_release
-      uses: bruceadams/get-release@v1.3.2
-      env:
-        GITHUB_TOKEN: ${{ github.token }}
-
-    - name: Upload Release Asset Linux
-      id: upload-release-asset 
-      uses: csexton/release-asset-action@v3
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      with:
-        pattern: JeditFX/target/*.deb
-        release-url: ${{ steps.get_release.outputs.upload_url }} # This pulls from the CREATE RELEASE step above, referencing it's ID to get its outputs object, which include a `upload_url`. See this blog post for more info: https://jasonet.co/posts/new-features-of-github-actions/#passing-data-to-future-steps 
-        github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Upload release asset
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: csexton/release-asset-action@v3
+        with:
+          pattern: ${{ matrix.installer }}
+          release-url: ${{ steps.get_release.outputs.upload_url }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}

@@ -30,8 +30,30 @@
     -fx-background-color: transparent, rgba(0,0,0,.1), rgba(0,0,0,.1), rgba(0,0,0,.2);
 }
 
-.highlight {
-   -rtfx-background-color: yellow;
-   -rtfx-border-stroke-color: #6e6d6d;
-   -rtfx-border-stroke-width: 1pt;   
+/* ---------------------------------------------------------- editor */
+.code-area {
+    -fx-font-family: "Monospaced";
 }
+
+/* search matches (RichParagraph highlight shapes) */
+.code-area .search-highlight {
+    -fx-fill: rgba(255, 213, 0, 0.55);
+    -fx-stroke: rgba(160, 130, 0, 0.8);
+    -fx-stroke-width: 0.5;
+}
+
+/* syntax tokens (style names of the text segments) */
+.code-area .syn-keyword    { -fx-fill: #0033b3; -fx-font-weight: bold; }
+.code-area .syn-string     { -fx-fill: #067d17; }
+.code-area .syn-comment    { -fx-fill: #8c8c8c; -fx-font-style: italic; }
+.code-area .syn-number     { -fx-fill: #1750eb; }
+.code-area .syn-annotation { -fx-fill: #9e880d; }
+.code-area .syn-tag        { -fx-fill: #0033b3; }
+.code-area .syn-attr       { -fx-fill: #871094; }
+.code-area .syn-entity     { -fx-fill: #b5651d; }
+.code-area .syn-variable   { -fx-fill: #871094; }
+.code-area .syn-timestamp  { -fx-fill: #2f6f9f; }
+.code-area .syn-log-error  { -fx-fill: #c62828; -fx-font-weight: bold; }
+.code-area .syn-log-warn   { -fx-fill: #c77700; -fx-font-weight: bold; }
+.code-area .syn-log-info   { -fx-fill: #2e7d32; }
+.code-area .syn-log-debug  { -fx-fill: #808080; }

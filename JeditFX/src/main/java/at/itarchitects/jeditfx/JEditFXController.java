@@ -1,69 +1,85 @@
 package at.itarchitects.jeditfx;
 
-import java.io.BufferedReader;
-import java.io.BufferedWriter;
+import at.itarchitects.jeditfx.doc.DocumentEncoding;
+import at.itarchitects.jeditfx.doc.DocumentSaver;
+import at.itarchitects.jeditfx.doc.DocumentSnapshot;
+import at.itarchitects.jeditfx.doc.FileBackedContent;
+import at.itarchitects.jeditfx.doc.LargeFileModel;
+import at.itarchitects.jeditfx.doc.LineIndex;
+import at.itarchitects.jeditfx.doc.OriginalFile;
+import at.itarchitects.jeditfx.search.SearchEngine;
+import at.itarchitects.jeditfx.syntax.HighlightingDecorator;
+import at.itarchitects.jeditfx.syntax.Language;
 import java.io.File;
-import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.net.URL;
-import java.nio.charset.Charset;
-import java.nio.file.Files;
-import java.nio.file.StandardOpenOption;
-import java.util.HashMap;
-import javafx.fxml.FXML;
-import javafx.scene.control.Button;
-
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.ResourceBundle;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.Level;
 import java.util.logging.Logger;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.regex.PatternSyntaxException;
+import javafx.animation.PauseTransition;
 import javafx.application.Platform;
-import javafx.beans.property.LongProperty;
-import javafx.beans.property.SimpleBooleanProperty;
-import javafx.beans.property.SimpleDoubleProperty;
-import javafx.beans.property.SimpleLongProperty;
-import javafx.beans.property.SimpleStringProperty;
 import javafx.concurrent.Task;
-import javafx.concurrent.WorkerStateEvent;
 import javafx.event.ActionEvent;
+import javafx.fxml.FXML;
 import javafx.fxml.Initializable;
 import javafx.geometry.Pos;
 import javafx.scene.control.Alert;
+import javafx.scene.control.Button;
 import javafx.scene.control.ButtonType;
 import javafx.scene.control.CheckBox;
 import javafx.scene.control.Label;
+import javafx.scene.control.Menu;
 import javafx.scene.control.MenuBar;
 import javafx.scene.control.ProgressBar;
+import javafx.scene.control.RadioMenuItem;
+import javafx.scene.control.SeparatorMenuItem;
+import javafx.scene.control.Tab;
 import javafx.scene.control.TabPane;
 import javafx.scene.control.TextField;
+import javafx.scene.control.Toggle;
+import javafx.scene.control.ToggleGroup;
 import javafx.scene.control.Tooltip;
 import javafx.scene.input.DragEvent;
-import javafx.scene.input.Dragboard;
 import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyEvent;
 import javafx.scene.input.TransferMode;
 import javafx.scene.layout.AnchorPane;
 import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
+import javafx.scene.paint.Color;
+import javafx.scene.text.Font;
 import javafx.stage.FileChooser;
 import javafx.stage.Stage;
+import javafx.stage.Window;
+import javafx.util.Duration;
 import jfx.incubator.scene.control.richtext.CodeArea;
+import jfx.incubator.scene.control.richtext.SelectionSegment;
+import jfx.incubator.scene.control.richtext.TextPos;
 import org.kordamp.ikonli.javafx.FontIcon;
-import org.mozilla.universalchardet.UniversalDetector;
 
+/**
+ * Main window controller. Every tab holds its own {@link Doc}: file, model,
+ * background tasks, syntax and search state.
+ */
 public class JEditFXController implements Initializable {
 
-    private final FileChooser fileChooser = new FileChooser();
-    private FontIcon iconview;
-    private FontIcon iconviewDelete;
-    private UtilityTools util;
-    private int fontSize;
-    private HashMap<Integer, Integer> mapFileLines;
-    private LongProperty fileLineQuantity;
-    private SimpleBooleanProperty isChanged;
+    private static final Logger LOG = Logger.getLogger(JEditFXController.class.getName());
 
-    private ResourceBundle resources;
+    private final FileChooser fileChooser = new FileChooser();
+    private UtilityTools util;
+    private int fontSize = 11;
+    private int unnamedCounter;
+
     @FXML
     private Label sizeLabel;
     @FXML
@@ -78,12 +94,6 @@ public class JEditFXController implements Initializable {
     private Button saveButton;
     @FXML
     private VBox vbox;
-    private CodeArea textarea;
-
-    private Stage stage;
-    private File file;
-    @FXML
-    private StackPane mainview;
     @FXML
     private StackPane progressInfo;
     @FXML
@@ -94,10 +104,10 @@ public class JEditFXController implements Initializable {
     private TabPane tabbedPane;
     @FXML
     private Label charsetLabel;
-    private String encoding;
-    private ExecutorService executor;
     @FXML
     private MenuBar menuBar;
+    @FXML
+    private Menu syntaxMenu;
     @FXML
     private CheckBox wrapTextCheckBox;
     @FXML
@@ -108,290 +118,1138 @@ public class JEditFXController implements Initializable {
     private Label searchQuantityLabel;
     @FXML
     private VBox vboxSearchOptions;
-    private long linesToRead;
 
+    private Stage stage;
+    private ExecutorService executor;
+    private final ToggleGroup syntaxGroup = new ToggleGroup();
+    private RadioMenuItem autoSyntaxItem;
+    private boolean updatingSyntaxMenu;
+
+    // ================================================================ document
+    /** State of one tab. */
+    private final class Doc {
+
+        final Tab tab = new Tab();
+        final StackPane view = new StackPane();
+        final String unnamedName;
+        CodeArea textarea;
+        LargeFileModel model;
+        File file;
+        DocumentEncoding encoding = new DocumentEncoding(StandardCharsets.UTF_8, 0);
+        OriginalFile original;
+        long savedModCount;
+        int generation;
+        int pendingCaretLine = -1;
+        Task<?> indexTask;
+        Task<?> saveTask;
+        // syntax
+        Language languageOverride; // null = auto detect
+        HighlightingDecorator decorator = new HighlightingDecorator(Language.PLAIN, null);
+        // search
+        Task<SearchEngine.Result> searchTask;
+        SearchEngine.Result searchResult;
+        long searchModCount = -1;
+        boolean searchIncomplete;
+        String searchCountText;
+        final PauseTransition researchDelay = new PauseTransition(Duration.millis(700));
+        // status bar
+        String linesText = "Lines: 1";
+        // tab icons: grey file = saved, orange dot = modified
+        final FontIcon savedIcon = new FontIcon("fa-file-text-o:12");
+        final FontIcon modifiedIcon = new FontIcon("fa-circle:10");
+        // lock = read-only (file has more lines than the editor can address)
+        final FontIcon readOnlyIcon = new FontIcon("fa-lock:13");
+        boolean shownReadOnly;
+        boolean shownDirty;
+        String shownName;
+        String sizeText = "Size: ";
+
+        Doc() {
+            unnamedName = "Unnamed-" + (++unnamedCounter);
+            savedIcon.setIconColor(Color.web("#8a8a8a"));
+            modifiedIcon.setIconColor(Color.web("#e8890c"));
+            readOnlyIcon.setIconColor(Color.web("#b0413e"));
+            tab.setContent(view);
+            tab.setUserData(this);
+            tab.setOnCloseRequest(e -> {
+                e.consume();
+                closeDoc(this);
+            });
+            researchDelay.setOnFinished(e -> runSearch(this, false));
+        }
+
+        String name() {
+            return file == null ? unnamedName : file.getName();
+        }
+
+        boolean isDirty() {
+            return model != null && model.content().modCount() != savedModCount;
+        }
+
+        /** Unnamed, unmodified and empty: may be replaced by an opened file. */
+        boolean isPristine() {
+            return file == null && !isDirty() && model != null && model.size() == 1
+                    && model.getPlainText(0).isEmpty();
+        }
+
+        boolean isBusy() {
+            return running(indexTask) || running(searchTask) || running(saveTask);
+        }
+    }
+
+    private static boolean running(Task<?> t) {
+        // check the state only: inside a state listener isRunning() is still
+        // true although the state already is SUCCEEDED/FAILED/CANCELLED
+        if (t == null) {
+            return false;
+        }
+        return switch (t.getState()) {
+            case READY, SCHEDULED, RUNNING -> true;
+            default -> false;
+        };
+    }
+
+    private Doc current() {
+        Tab t = tabbedPane.getSelectionModel().getSelectedItem();
+        return t == null ? null : (Doc) t.getUserData();
+    }
+
+    private List<Doc> docs() {
+        List<Doc> out = new ArrayList<>();
+        for (Tab t : tabbedPane.getTabs()) {
+            if (t.getUserData() instanceof Doc d) {
+                out.add(d);
+            }
+        }
+        return out;
+    }
+
+    // ================================================================== setup
     @Override
     public void initialize(URL url, ResourceBundle rb) {
-        Logger.getLogger(JEditFXController.class.getName()).log(Level.SEVERE, "Init Controller");
-        executor = Executors.newSingleThreadExecutor();
+        executor = Executors.newCachedThreadPool(r -> {
+            Thread t = new Thread(r, "jeditfx-worker");
+            t.setDaemon(true);
+            return t;
+        });
         menuBar.useSystemMenuBarProperty().set(true);
-        mapFileLines = new HashMap<>();
-        fileLineQuantity = new SimpleLongProperty();
-        isChanged = new SimpleBooleanProperty(false);
+        util = new UtilityTools();
         searchQuantityLabel.setVisible(false);
         vboxSearchOptions.setAlignment(Pos.CENTER);
         vboxSearchOptions.getChildren().remove(searchQuantityLabel);
-        util = new UtilityTools();
-        fontSize = 10;
-        tabbedPane.getTabs().get(0).setText("Unnamed-1");
         fileChooser.setInitialDirectory(new File(System.getProperty("user.home")));
-        fileChooser
-                .getExtensionFilters()
-                .addAll(
-                        new FileChooser.ExtensionFilter("All Files", "*.*"),
-                        new FileChooser.ExtensionFilter("Text Files", "*.txt"));
-        textarea = new CodeArea();
-        textarea.setLineNumbersEnabled(true);
-        textarea.setWrapText(wrapTextCheckBox.isSelected());
-
-        iconview = new FontIcon("fa-arrow-circle-left:12");
-        iconviewDelete = new FontIcon("fa-trash:12");
-
-        mainview.getChildren().add(textarea);
-        textarea.setOnDragOver((DragEvent event) -> {
-            if (event.getGestureSource() != textarea
-                    && event.getDragboard().hasFiles()) {
-                /* allow for both copying and moving, whatever user chooses */
-                event.acceptTransferModes(TransferMode.COPY_OR_MOVE);
-            }
-            event.consume();
-        });
-        textarea.setOnDragDropped((t) -> {
-            Dragboard db = t.getDragboard();
-            if (db.hasFiles() == true) {
-                this.file = db.getFiles().get(0);
-                progressInfo.setVisible(true);
-                progressLabel.setText("Start reading...");
-                textarea.clear();
-
-                Task<Object> task = new Task<Object>() {
-                    @Override
-                    protected Object call() throws Exception {
-                        if (file != null) {
-                            Platform.runLater(() -> {
-                                tabbedPane.getTabs().get(0).setText(file.getName());
-                                tabbedPane.getTabs().get(0).setTooltip(new Tooltip(file.getAbsolutePath()));
-                            });
-                            String actualReadLine;
-
-                            encoding = UniversalDetector.detectCharset(file);
-                            if (encoding == null) {
-                                encoding = "ISO-8859-1";
-                            }
-                            Platform.runLater(() -> {
-                                charsetLabel.setText(encoding);
-                            });
-                            updateMessage("Building file map...");
-                            createFileMap();
-                            updateMessage("Reading File...");
-                            try (BufferedReader reader = Files.newBufferedReader(file.toPath(), Charset.forName(encoding))) {
-                                int count = 0;
-                                while ((actualReadLine = reader.readLine()) != null) {
-                                    final String txt = actualReadLine;
-                                    updateProgress(count, linesToRead);
-                                    updateMessage("Line " + count);
-                                    textarea.appendText(txt + "\n");
-                                    count = count + 1;
-                                }
-                            }
-                        }
-                        return true;
-                    }
-                };
-                task.setOnSucceeded((WorkerStateEvent th) -> {
-                    isChanged.setValue(Boolean.FALSE);
-                    tabbedPane.getTabs().get(0).setText(tabbedPane.getTabs().get(0).getText().substring(1));
-                    progressInfo.setVisible(false);
-                });
-                task.setOnFailed((WorkerStateEvent th) -> {
-                    progressInfo.setVisible(false);
-                    util.showError("Error reading additional lines from fil " + file.getAbsolutePath(), new Exception(th.getSource().getException()));
-                });
-                executor.submit(task);
-            }
-        });
+        fileChooser.getExtensionFilters().addAll(
+                new FileChooser.ExtensionFilter("All Files", "*.*"),
+                new FileChooser.ExtensionFilter("Text Files", "*.txt"));
         progressInfo.setVisible(false);
-        Logger.getLogger(JEditFXController.class.getName()).log(Level.SEVERE, "Init Controller finished");
+        tabbedPane.getTabs().clear();
+        tabbedPane.setTabClosingPolicy(TabPane.TabClosingPolicy.ALL_TABS);
+        tabbedPane.getSelectionModel().selectedItemProperty().addListener((obs, o, n) -> onTabSelected());
+        buildSyntaxMenu();
+        installDragAndDrop();
+        newDocument();
     }
 
     public void init(Stage myStage) {
         this.stage = myStage;
     }
 
-    @FXML
-    public void exit() {
-        if (textarea.getText().isEmpty()) {
-            executor.shutdownNow();
-            App.saveSettings((Stage) mainview.getScene().getWindow(), this);
-            System.exit(0);
-        } else {
+    private void buildSyntaxMenu() {
+        if (syntaxMenu == null) {
+            return;
+        }
+        autoSyntaxItem = new RadioMenuItem("Auto detect");
+        autoSyntaxItem.setToggleGroup(syntaxGroup);
+        autoSyntaxItem.setSelected(true);
+        autoSyntaxItem.setOnAction(e -> setLanguage(null));
+        syntaxMenu.getItems().addAll(autoSyntaxItem, new SeparatorMenuItem());
+        for (Language l : Language.values()) {
+            RadioMenuItem mi = new RadioMenuItem(l.displayName());
+            mi.setToggleGroup(syntaxGroup);
+            mi.setUserData(l);
+            mi.setOnAction(e -> setLanguage(l));
+            syntaxMenu.getItems().add(mi);
+        }
+    }
 
-            Alert alert = new Alert(
-                    Alert.AlertType.CONFIRMATION,
-                    "Exit without saving?",
-                    ButtonType.YES,
-                    ButtonType.NO,
-                    ButtonType.CANCEL
-            );
-
-            alert.setTitle("Confirm");
-            alert.showAndWait();
-
-            if (alert.getResult() == ButtonType.YES) {
-                executor.shutdown();
-                App.saveSettings((Stage) pane.getScene().getWindow(), this);
-                System.exit(0);
+    private void installDragAndDrop() {
+        // filters: the editor control itself would otherwise handle file drops
+        tabbedPane.addEventFilter(DragEvent.DRAG_OVER, event -> {
+            if (event.getDragboard().hasFiles()) {
+                event.acceptTransferModes(TransferMode.COPY_OR_MOVE);
+                event.consume();
             }
-            if (alert.getResult() == ButtonType.NO) {
-                saveFileAction(null);
-                executor.shutdown();
-                App.saveSettings((Stage) pane.getScene().getWindow(), this);
-                System.exit(0);
+        });
+        tabbedPane.addEventFilter(DragEvent.DRAG_DROPPED, event -> {
+            if (event.getDragboard().hasFiles()) {
+                List<File> files = new ArrayList<>(event.getDragboard().getFiles());
+                event.setDropCompleted(true);
+                event.consume();
+                Platform.runLater(() -> openFiles(files));
+            }
+        });
+    }
+
+    private void installEditor(Doc d, LargeFileModel m) {
+        if (d.textarea != null) {
+            d.textarea.wrapTextProperty().unbind();
+        }
+        CodeArea area = new CodeArea(m);
+        area.setLeftDecorator(new PhysicalLineNumberDecorator(m, area.fontProperty()));
+        area.setHighlightCurrentParagraph(true);
+        area.wrapTextProperty().bind(wrapTextCheckBox.selectedProperty());
+        area.setFont(Font.font("Monospaced", fontSize));
+        area.setSyntaxDecorator(d.decorator);
+        area.addEventFilter(KeyEvent.KEY_PRESSED, this::handleEditorKeys);
+        m.addListener(ch -> onContentChanged(d));
+        d.model = m;
+        d.textarea = area;
+        d.view.getChildren().setAll(area);
+        if (d == current()) {
+            Platform.runLater(area::requestFocus);
+        }
+    }
+
+    private void handleEditorKeys(KeyEvent e) {
+        if (e.getCode() == KeyCode.F3) {
+            if (e.isShiftDown()) {
+                findPrevious();
+            } else {
+                findNext();
+            }
+            e.consume();
+        } else if (e.getCode() == KeyCode.F && e.isShortcutDown()) {
+            focusSearch();
+            e.consume();
+        }
+    }
+
+    // ============================================================ tab handling
+    private void onTabSelected() {
+        Doc d = current();
+        if (d == null) {
+            return;
+        }
+        refreshStatus(d);
+        updateProgressDisplay();
+        showSearchCount(d.searchCountText);
+        updatingSyntaxMenu = true;
+        try {
+            Toggle sel = autoSyntaxItem;
+            if (d.languageOverride != null) {
+                for (Toggle t : syntaxGroup.getToggles()) {
+                    if (t.getUserData() == d.languageOverride) {
+                        sel = t;
+                    }
+                }
+            }
+            if (sel != null) {
+                syntaxGroup.selectToggle(sel);
+            }
+        } finally {
+            updatingSyntaxMenu = false;
+        }
+        if (d.textarea != null) {
+            Platform.runLater(d.textarea::requestFocus);
+        }
+    }
+
+    private void refreshStatus(Doc d) {
+        if (d != current()) {
+            return;
+        }
+        linesLabel.setText(d.linesText);
+        sizeLabel.setText(d.sizeText);
+        charsetLabel.setText(d.encoding == null ? "" : d.encoding.displayName());
+    }
+
+    private void updateTitle(Doc d) {
+        String name = d.name();
+        boolean dirty = d.isDirty();
+        boolean readOnly = isReadOnly(d);
+        d.tab.setText(name);
+        // only touch the graphic/tooltip when something changed (called on every edit)
+        if (d.tab.getGraphic() == null || d.shownDirty != dirty || d.shownReadOnly != readOnly
+                || !name.equals(d.shownName)) {
+            d.shownDirty = dirty;
+            d.shownReadOnly = readOnly;
+            d.shownName = name;
+            String path = d.file == null ? name : d.file.getAbsolutePath();
+            if (readOnly) {
+                d.tab.setGraphic(d.readOnlyIcon);
+                d.tab.setTooltip(new Tooltip(path + "\n(read-only – too many lines, only the first "
+                        + String.format("%,d", d.model.size()) + " rows are shown)"));
+            } else {
+                d.tab.setGraphic(dirty ? d.modifiedIcon : d.savedIcon);
+                d.tab.setTooltip(new Tooltip(dirty ? path + "\n(modified – not saved)" : path));
             }
         }
+    }
+
+    /** Shows the progress of the current tab's running task, if any. */
+    private void updateProgressDisplay() {
+        Doc d = current();
+        Task<?> t = null;
+        if (d != null) {
+            if (running(d.saveTask)) {
+                t = d.saveTask;
+            } else if (running(d.searchTask)) {
+                t = d.searchTask;
+            } else if (running(d.indexTask)) {
+                t = d.indexTask;
+            }
+        }
+        progressBar.progressProperty().unbind();
+        progressLabel.textProperty().unbind();
+        if (t == null) {
+            progressInfo.setVisible(false);
+        } else {
+            progressBar.progressProperty().bind(t.progressProperty());
+            progressLabel.textProperty().bind(t.messageProperty());
+            progressBar.setVisible(true);
+            progressLabel.setVisible(true);
+            progressInfo.setVisible(true);
+        }
+    }
+
+    /** Submits a task of a document and keeps the progress display in sync. */
+    private void submit(Task<?> task) {
+        task.stateProperty().addListener((obs, o, n) -> {
+            switch (n) {
+                case SUCCEEDED, FAILED, CANCELLED -> updateProgressDisplay();
+                default -> {
+                }
+            }
+        });
+        executor.submit(task);
+        updateProgressDisplay();
+    }
+
+    // =============================================================== documents
+    /** Creates a new, empty document in a new tab. */
+    private Doc newDocument() {
+        Doc d = new Doc();
+        installEditor(d, new LargeFileModel(new FileBackedContent()));
+        d.savedModCount = d.model.content().modCount();
+        updateDecorator(d);
+        updateTitle(d);
+        tabbedPane.getTabs().add(d.tab);
+        tabbedPane.getSelectionModel().select(d.tab);
+        return d;
+    }
+
+    /** Cancels background work of a document and releases its file. */
+    private void release(Doc d) {
+        d.generation++;
+        cancel(d.indexTask);
+        cancel(d.searchTask);
+        cancel(d.saveTask);
+        d.indexTask = null;
+        d.searchTask = null;
+        d.researchDelay.stop();
+        d.searchResult = null;
+        d.searchIncomplete = false;
+        d.searchCountText = null;
+        d.decorator = d.decorator.withSearch(null);
+        d.pendingCaretLine = -1;
+        if (d.original != null) {
+            closeQuietly(d.original);
+            d.original = null;
+        }
+        if (d == current()) {
+            showSearchCount(null);
+            updateProgressDisplay();
+        }
+    }
+
+    private static void cancel(Task<?> t) {
+        if (t != null && !t.isDone()) {
+            t.cancel();
+        }
+    }
+
+    private static void closeQuietly(OriginalFile f) {
+        try {
+            f.close();
+        } catch (IOException ex) {
+            LOG.log(Level.FINE, "Closing file", ex);
+        }
+    }
+
+    /** Closes a tab, asking to save unsaved changes first. */
+    private void closeDoc(Doc d) {
+        runAfterConfirm(d, () -> {
+            release(d);
+            tabbedPane.getTabs().remove(d.tab);
+            if (tabbedPane.getTabs().isEmpty()) {
+                newDocument();
+            }
+        });
+    }
+
+    /**
+     * Opens files, each in its own tab. Files that are already open are
+     * selected; an empty unnamed tab is reused.
+     */
+    public void openFiles(List<File> files) {
+        for (File f : files) {
+            if (f != null && f.isFile()) {
+                openFile(f);
+            }
+        }
+    }
+
+    /** Opens the file in a new tab (or selects the tab showing it). */
+    public void openFile(File f) {
+        if (f == null) {
+            return;
+        }
+        File abs = f.getAbsoluteFile();
+        for (Doc d : docs()) {
+            if (d.file != null && d.file.getAbsoluteFile().equals(abs)) {
+                tabbedPane.getSelectionModel().select(d.tab);
+                return;
+            }
+        }
+        Doc d = current();
+        if (d == null || !d.isPristine() || d.isBusy()) {
+            d = newDocument();
+        }
+        loadFile(d, abs, -1);
+        tabbedPane.getSelectionModel().select(d.tab);
+    }
+
+    /** Loads the file into the document (any previous content is dropped). */
+    private void loadFile(Doc d, File f, int caretLine) {
+        release(d);
+        final int gen = d.generation;
+        d.file = f;
+        d.pendingCaretLine = caretLine;
+        fileChooser.setInitialDirectory(f.getParentFile());
+        d.linesText = "Lines: …";
+        d.sizeText = "Size: " + formatSize(f.length());
+        // empty placeholder until the first lines are indexed
+        installEditor(d, new LargeFileModel(new FileBackedContent()));
+        d.textarea.setEditable(false);
+        d.savedModCount = d.model.content().modCount();
+        updateDecorator(d);
+        updateTitle(d);
+        refreshStatus(d);
+
+        final AtomicReference<LineIndex.Snapshot> pending = new AtomicReference<>();
+        Task<Void> task = new Task<>() {
+            private long lastUi;
+
+            @Override
+            protected Void call() throws Exception {
+                updateMessage("Detecting encoding…");
+                Path path = f.toPath();
+                DocumentEncoding enc = DocumentEncoding.detect(path);
+                OriginalFile orig = new OriginalFile(path, enc);
+                Platform.runLater(() -> {
+                    if (gen == d.generation) {
+                        d.encoding = enc;
+                        d.original = orig;
+                        refreshStatus(d);
+                    } else {
+                        closeQuietly(orig);
+                    }
+                });
+                LineIndex index = new LineIndex(path, enc);
+                updateMessage("Indexing…");
+                index.build((snap, done, total) -> {
+                    updateProgress(done, Math.max(total, 1));
+                    long now = System.nanoTime();
+                    if (snap.done() || now - lastUi > 150_000_000L) {
+                        lastUi = now;
+                        if (pending.getAndSet(snap) == null) {
+                            Platform.runLater(() -> {
+                                LineIndex.Snapshot s = pending.getAndSet(null);
+                                if (s != null && gen == d.generation) {
+                                    applyIndex(d, s, orig);
+                                }
+                            });
+                        }
+                    }
+                }, this::isCancelled);
+                return null;
+            }
+        };
+        task.setOnFailed(e -> {
+            if (gen == d.generation) {
+                Throwable ex = task.getException();
+                util.showError("Error reading file " + f.getAbsolutePath(),
+                        ex instanceof Exception x ? x : new Exception(ex));
+            }
+        });
+        d.indexTask = task;
+        submit(task);
+    }
+
+    /** Applies index progress on the FX thread. */
+    /** True if the document only shows the first part of a file with too many lines. */
+    private static boolean isReadOnly(Doc d) {
+        return d.model != null && d.model.content().isTruncated();
+    }
+
+    private void applyIndex(Doc d, LineIndex.Snapshot s, OriginalFile orig) {
+        FileBackedContent content = d.model.content();
+        if (content.original() == null) {
+            if (s.lineCount() == 0) {
+                return;
+            }
+            // first visible lines: replace the placeholder by the file backed model
+            installEditor(d, new LargeFileModel(new FileBackedContent(orig, s)));
+            d.savedModCount = d.model.content().modCount();
+            d.textarea.setEditable(false);
+        } else {
+            d.model.applyIndex(s);
+        }
+        d.linesText = linesText(d) + (s.done() ? "" : " …");
+        if (d.pendingCaretLine >= 0 && d.pendingCaretLine < d.model.size()) {
+            d.textarea.select(TextPos.ofLeading(d.pendingCaretLine, 0));
+            d.pendingCaretLine = -1;
+        }
+        if (s.finished()) {
+            d.textarea.setEditable(true);
+            d.sizeText = "Size: " + formatSize(s.fileSize());
+            updateTitle(d);
+            if (d.searchIncomplete) {
+                runSearch(d, false);
+            }
+        } else if (s.truncated()) {
+            enterReadOnly(d, s);
+        }
+        refreshStatus(d);
+    }
+
+    /** Status bar text: physical lines, plus display lines if long lines are split. */
+    private static String linesText(Doc d) {
+        FileBackedContent content = d.model.content();
+        int physical = content.physicalLineCount();
+        if (content.isIndexing() && content.size() > 0 && content.isContinued(content.size() - 1)) {
+            physical++; // the long line that is still being read
+        }
+        int display = d.model.size();
+        if (content.isTruncated()) {
+            // physical lines of the shown part; the file has more
+            return "Lines: > " + String.format("%,d", physical) + " (read-only, first "
+                    + String.format("%,d", display) + " rows shown)";
+        }
+        String text = "Lines: " + String.format("%,d", physical);
+        if (display != physical) {
+            text += " (" + String.format("%,d", display) + " rows)";
+        }
+        return text;
+    }
+
+    private void onContentChanged(Doc d) {
+        updateTitle(d);
+        if (!d.model.content().isIndexing()) {
+            String lines = linesText(d);
+            if (!lines.equals(d.linesText)) {
+                d.linesText = lines;
+                refreshStatus(d);
+            }
+        }
+        if (d.searchResult != null && d.model.content().modCount() != d.searchModCount
+                && !d.model.content().isIndexing()) {
+            d.researchDelay.playFromStart();
+        }
+    }
+
+    private static String formatSize(long bytes) {
+        if (bytes < 1024) {
+            return bytes + " B";
+        }
+        String[] units = {"KB", "MB", "GB", "TB", "PB"};
+        double v = bytes;
+        int u = -1;
+        while (v >= 1024 && u < units.length - 1) {
+            v /= 1024;
+            u++;
+        }
+        return String.format("%,.1f %s", v, units[u]);
+    }
+
+    /**
+     * Runs the action; if the document has unsaved changes the user is asked
+     * first whether to save them.
+     */
+    private void runAfterConfirm(Doc d, Runnable action) {
+        if (d == null || !d.isDirty()) {
+            action.run();
+            return;
+        }
+        tabbedPane.getSelectionModel().select(d.tab);
+        Alert alert = new Alert(Alert.AlertType.CONFIRMATION,
+                "Save changes to " + d.name() + "?",
+                ButtonType.YES, ButtonType.NO, ButtonType.CANCEL);
+        alert.setTitle("Unsaved changes");
+        alert.setHeaderText(null);
+        alert.showAndWait();
+        if (alert.getResult() == ButtonType.YES) {
+            saveDocument(d, false, action);
+        } else if (alert.getResult() == ButtonType.NO) {
+            action.run();
+        }
+    }
+
+    /** Asks for every modified document in turn, then runs the action. */
+    private void runAfterConfirmAll(List<Doc> remaining, Runnable action) {
+        if (remaining.isEmpty()) {
+            action.run();
+            return;
+        }
+        Doc d = remaining.get(0);
+        List<Doc> rest = remaining.subList(1, remaining.size());
+        runAfterConfirm(d, () -> runAfterConfirmAll(rest, action));
+    }
+
+    // ================================================================= actions
+    @FXML
+    public void exit() {
+        runAfterConfirmAll(docs(), () -> {
+            for (Doc d : docs()) {
+                release(d);
+            }
+            Window w = window();
+            if (w instanceof Stage s) {
+                App.saveSettings(s, this);
+            }
+            executor.shutdownNow();
+            Platform.exit();
+            System.exit(0);
+        });
     }
 
     @FXML
     public void openFileAction(ActionEvent event) {
-        Logger.getLogger(JEditFXController.class.getName()).log(Level.SEVERE, "OpenFileAction");
         fileChooser.setTitle("Open File");
-        if (file != null) {
-            if (file.toString().contains("jeditfx.App")) {
-                file = null;
-                return;
-            }
+        List<File> files = fileChooser.showOpenMultipleDialog(window());
+        if (files != null) {
+            openFiles(files);
         }
-        if (file == null) {
-            file = fileChooser.showOpenDialog(stage);
-        }
-        progressInfo.setVisible(true);
-        progressBar.setVisible(true);
-        progressLabel.setText("Start reading...");
-        textarea.clear();
+    }
 
-        Task<Void> task = new Task<>() {
-            @Override
-            protected Void call() throws Exception {
-                if (file != null) {
-                    Platform.runLater(() -> {
-                        tabbedPane.getTabs().get(0).setText(file.getName());
-                        tabbedPane.getTabs().get(0).setTooltip(new Tooltip(file.getAbsolutePath()));
-                    });
-                    String actualReadLine;
-
-                    encoding = UniversalDetector.detectCharset(file);
-                    if (encoding == null) {
-                        encoding = "ISO-8859-1";
-                    }
-                    Platform.runLater(() -> {
-                        charsetLabel.setText(encoding);
-                    });
-                    updateMessage("Building file map...");
-                    createFileMap();
-                    updateMessage("Reading File...");
-                    try (BufferedReader reader = Files.newBufferedReader(file.toPath(), Charset.forName(encoding))) {
-                        int count = 0;
-                        while ((actualReadLine = reader.readLine()) != null) {
-                            final String txt = actualReadLine;
-                            updateProgress(count, linesToRead);
-                            updateMessage("Line " + count);
-                            textarea.appendText(txt + "\n");
-                            count = count + 1;
-                        }
-                    }
-                }
-                return null;
-            }
-        };
-        task.setOnSucceeded((t) -> {
-            progressInfo.setVisible(false);
-        });
-        task.setOnFailed((t) -> {
-            progressInfo.setVisible(false);
-        });
-        progressBar.progressProperty().bind(task.progressProperty());
-        progressLabel.textProperty().bind(task.messageProperty());
-        executor.submit(task);
-    }    
-
-    private void createFileMap() throws IOException {
-        String actualReadLine;
-
-        try (BufferedReader reader = Files.newBufferedReader(file.toPath(), Charset.forName(encoding))) {            
-            linesToRead = reader.lines().count();
-            Platform.runLater(() -> {
-                sizeLabel.setText("Lines: " + linesToRead + "");
-                String fSize = String.format("%,d", (file.length() / 1024));
-                linesLabel.setText("Size: " + fSize + " KB");
-            });            
-        }
+    @FXML
+    private void newFileAction(ActionEvent event) {
+        newDocument();
     }
 
     @FXML
     private void closeFileAction(ActionEvent event) {
-        file = null;
-        mainview.getChildren().remove(textarea);
-        textarea = new CodeArea();
-        textarea.setLineNumbersEnabled(true);
-        textarea.setWrapText(wrapTextCheckBox.isSelected());        
-        mainview.getChildren().add(textarea);                
-        isChanged.setValue(Boolean.FALSE);        
-        textarea.clear();
-        sizeLabel.setText("Lines: ");
-        linesLabel.setText("Size: ");
-        charsetLabel.setText("DEFAULT");
-        encoding = null;
-        tabbedPane.getTabs().get(0).setText("Unnamed-1");
-        progressLabel.textProperty().unbind();
-        progressBar.progressProperty().unbind();
+        Doc d = current();
+        if (d != null) {
+            closeDoc(d);
+        }
     }
 
     @FXML
     private void saveFileAction(ActionEvent event) {
-        try {
-            fileChooser.setTitle("Save As");
-            progressInfo.setVisible(true);
-            progressLabel.setText("Saving file...");
-            if (file != null) {
-                BufferedWriter out = Files.newBufferedWriter(file.toPath(), Charset.forName("UTF-8"), StandardOpenOption.WRITE);
-                out.write(textarea.getText());
-                out.close();
-                Platform.runLater(() -> {
-                    tabbedPane.getTabs().get(0).setText(file.getName());
-                    tabbedPane.getTabs().get(0).setTooltip(new Tooltip(file.getAbsolutePath()));
-                    charsetLabel.setText("UTF-8");
-                });
-            } else {
-                file = fileChooser.showSaveDialog(stage);
-                if (file != null) {
-                    BufferedWriter out = Files.newBufferedWriter(file.toPath(), Charset.forName("UTF-8"));
-                    out.write(textarea.getText());
-                    out.close();
-                    Platform.runLater(() -> {
-                        tabbedPane.getTabs().get(0).setText(file.getName());
-                        tabbedPane.getTabs().get(0).setTooltip(new Tooltip(file.getAbsolutePath()));
-                        charsetLabel.setText("UTF-8");
-                    });
-                }
-            }
-        } catch (FileNotFoundException e) {
-            util.showError("Error writing lines to file " + file.getAbsolutePath(), e);
-        } catch (IOException e) {
-            util.showError("Error writing lines to file " + file.getAbsolutePath(), e);
+        Doc d = current();
+        if (d != null) {
+            saveDocument(d, false, null);
         }
-        progressInfo.setVisible(false);
     }
 
-    public CodeArea getTextarea() {
-        return textarea;
+    @FXML
+    private void saveAsFileAction(ActionEvent event) {
+        Doc d = current();
+        if (d != null) {
+            saveDocument(d, true, null);
+        }
+    }
+
+    private Window window() {
+        if (stage != null) {
+            return stage;
+        }
+        return tabbedPane.getScene() == null ? null : tabbedPane.getScene().getWindow();
+    }
+
+    /**
+     * Saves the document in the background; the file is reloaded afterwards.
+     */
+    /**
+     * The file has more lines than the editor can address: keep the first
+     * part visible and searchable, but read-only.
+     */
+    private void enterReadOnly(Doc d, LineIndex.Snapshot s) {
+        d.textarea.setEditable(false);
+        long shownBytes = s.tailStart();
+        long total = d.file == null ? shownBytes : d.file.length();
+        d.sizeText = "Size: " + formatSize(total) + " (" + formatSize(shownBytes) + " shown)";
+        updateTitle(d);
+        if (d.searchIncomplete) {
+            runSearch(d, false);
+        }
+        Alert info = new Alert(Alert.AlertType.INFORMATION);
+        info.setTitle("File opened read-only");
+        info.setHeaderText(d.name() + " has too many lines");
+        info.setContentText("The editor can display at most " + String.format("%,d", d.model.size())
+                + " rows. Only the first " + String.format("%,d", d.model.size()) + " rows ("
+                + formatSize(shownBytes) + " of " + formatSize(total) + ") are shown.\n\n"
+                + "You can scroll, search and copy in this part. Editing and saving are disabled "
+                + "so that the rest of the file cannot be lost.");
+        info.initOwner(window());
+        info.show(); // not modal: the file stays usable
+    }
+
+    private void saveDocument(Doc d, boolean saveAs, Runnable after) {
+        if (isReadOnly(d)) {
+            new Alert(Alert.AlertType.INFORMATION, d.name() + " is opened read-only because it has more lines "
+                    + "than the editor can display. Saving would lose the rest of the file.").showAndWait();
+            return;
+        }
+        if (d.model.content().isIndexing()) {
+            new Alert(Alert.AlertType.INFORMATION, "Please wait until the file is completely loaded.").showAndWait();
+            return;
+        }
+        if (running(d.saveTask)) {
+            return;
+        }
+        File target = d.file;
+        if (target == null || saveAs) {
+            fileChooser.setTitle("Save As");
+            fileChooser.setInitialFileName(d.name());
+            target = fileChooser.showSaveDialog(window());
+            if (target == null) {
+                return;
+            }
+        }
+        final File dest = target.getAbsoluteFile();
+        final DocumentSnapshot snap = d.model.content().snapshot();
+        final DocumentEncoding enc = d.encoding;
+        LineIndex.Snapshot idx = d.model.content().indexSnapshot();
+        final LineIndex.Terminator sep = idx != null && idx.terminator() != null
+                ? idx.terminator()
+                : (System.lineSeparator().equals("\r\n") ? LineIndex.Terminator.CRLF : LineIndex.Terminator.LF);
+        final int caretLine = d.textarea.getCaretPosition() == null ? 0 : d.textarea.getCaretPosition().index();
+        final int gen = d.generation;
+        d.textarea.setEditable(false);
+
+        Task<Path> task = new Task<>() {
+            @Override
+            protected Path call() throws Exception {
+                updateMessage("Saving…");
+                return DocumentSaver.writeTemp(snap, dest.toPath(), enc, sep,
+                        (done, total) -> updateProgress(done, total), this::isCancelled);
+            }
+        };
+        task.setOnSucceeded(e -> {
+            Path tmp = task.getValue();
+            if (tmp == null || gen != d.generation) {
+                return;
+            }
+            File previous = d.file;
+            try {
+                // the original file must be closed before it can be replaced (Windows)
+                release(d);
+                DocumentSaver.commit(tmp, dest.toPath());
+                loadFile(d, dest, caretLine);
+                if (after != null) {
+                    after.run();
+                }
+            } catch (IOException ex) {
+                util.showError("Error writing file " + dest.getAbsolutePath(), ex);
+                if (previous != null) {
+                    loadFile(d, previous, caretLine);
+                }
+            }
+        });
+        task.setOnFailed(e -> {
+            if (d.textarea != null) {
+                d.textarea.setEditable(true);
+            }
+            Throwable ex = task.getException();
+            util.showError("Error writing file " + dest.getAbsolutePath(),
+                    ex instanceof Exception x ? x : new Exception(ex));
+        });
+        d.saveTask = task;
+        submit(task);
     }
 
     @FXML
     private void FontIncreaseAction(ActionEvent event) {
-        fontSize = fontSize + 1;
-        String st = "-fx-font-size: " + fontSize + "pt;";
-        textarea.setStyle(st);
+        setFontSize(fontSize + 1);
     }
 
     @FXML
     private void FontDecreaseAction(ActionEvent event) {
-        textarea.setStyle("");
-        fontSize = fontSize - 1;
-        textarea.setStyle("-fx-font-size: " + fontSize + "pt;");
+        setFontSize(Math.max(6, fontSize - 1));
     }
 
-    public void setFile(File file) {
-        this.file = file;
+    private CodeArea area() {
+        Doc d = current();
+        return d == null ? null : d.textarea;
+    }
+
+    @FXML
+    private void undoAction(ActionEvent event) {
+        if (area() != null) {
+            area().undo();
+        }
+    }
+
+    @FXML
+    private void redoAction(ActionEvent event) {
+        if (area() != null) {
+            area().redo();
+        }
+    }
+
+    @FXML
+    private void cutAction(ActionEvent event) {
+        if (area() != null) {
+            area().cut();
+        }
+    }
+
+    @FXML
+    private void copyAction(ActionEvent event) {
+        if (area() != null) {
+            area().copy();
+        }
+    }
+
+    @FXML
+    private void pasteAction(ActionEvent event) {
+        if (area() != null) {
+            area().pastePlainText();
+        }
+    }
+
+    @FXML
+    private void deleteAction(ActionEvent event) {
+        if (area() != null) {
+            area().delete();
+        }
+    }
+
+    @FXML
+    private void selectAllAction(ActionEvent event) {
+        if (area() != null) {
+            area().selectAll();
+        }
+    }
+
+    @FXML
+    private void findAction(ActionEvent event) {
+        focusSearch();
+    }
+
+    @FXML
+    private void findNextAction(ActionEvent event) {
+        findNext();
+    }
+
+    @FXML
+    private void findPreviousAction(ActionEvent event) {
+        findPrevious();
+    }
+
+    private void focusSearch() {
+        searchField.requestFocus();
+        searchField.selectAll();
+    }
+
+    // ================================================================= syntax
+    private void setLanguage(Language l) {
+        Doc d = current();
+        if (updatingSyntaxMenu || d == null) {
+            return;
+        }
+        d.languageOverride = l;
+        updateDecorator(d);
+    }
+
+    private void updateDecorator(Doc d) {
+        Language lang = d.languageOverride != null ? d.languageOverride : Language.detect(d.file);
+        d.decorator = d.decorator.withLanguage(lang);
+        if (d.textarea != null) {
+            d.textarea.setSyntaxDecorator(d.decorator);
+        }
+    }
+
+    private void setSearchPattern(Doc d, Pattern p) {
+        d.decorator = d.decorator.withSearch(p);
+        d.textarea.setSyntaxDecorator(d.decorator);
+    }
+
+    // ================================================================= search
+    @FXML
+    private void searchAction(KeyEvent event) {
+        Doc d = current();
+        if (d == null) {
+            return;
+        }
+        if (event.getCode() == KeyCode.ENTER) {
+            if (event.isShiftDown()) {
+                findPrevious();
+            } else if (d.searchResult != null
+                    && samePattern(d.searchResult.pattern(), searchField.getText(), expertSearch.isSelected())
+                    && d.model.content().modCount() == d.searchModCount) {
+                findNext();
+            } else {
+                runSearch(d, true);
+            }
+            event.consume();
+        } else if (event.getCode() == KeyCode.ESCAPE) {
+            d.textarea.requestFocus();
+        }
+    }
+
+    private static boolean samePattern(Pattern p, String text, boolean expert) {
+        try {
+            Pattern q = SearchEngine.compile(text, expert);
+            return q.pattern().equals(p.pattern()) && q.flags() == p.flags();
+        } catch (PatternSyntaxException ex) {
+            return false;
+        }
+    }
+
+    /**
+     * Searches the whole document in the background.
+     *
+     * @param jump select the first match when done
+     */
+    private void runSearch(Doc d, boolean jump) {
+        d.researchDelay.stop();
+        cancel(d.searchTask);
+        // a re-search after edits keeps the pattern of the last search
+        Pattern pattern;
+        if (!jump && d.searchResult != null) {
+            pattern = d.searchResult.pattern();
+        } else {
+            String text = searchField.getText();
+            if (text == null || text.isEmpty()) {
+                d.searchResult = null;
+                setSearchPattern(d, null);
+                setSearchCount(d, null);
+                return;
+            }
+            try {
+                pattern = SearchEngine.compile(text, expertSearch.isSelected());
+            } catch (PatternSyntaxException ex) {
+                setSearchCount(d, "Invalid regex");
+                return;
+            }
+        }
+        setSearchPattern(d, pattern);
+        final FileBackedContent content = d.model.content();
+        final DocumentSnapshot snap = content.snapshot();
+        final long modCount = content.modCount();
+        final boolean incomplete = content.isIndexing();
+        final int gen = d.generation;
+        Task<SearchEngine.Result> task = new Task<>() {
+            @Override
+            protected SearchEngine.Result call() throws Exception {
+                updateMessage("Finding text…");
+                return SearchEngine.search(snap, pattern, (done, total, found) -> {
+                    updateProgress(done, Math.max(total, 1));
+                    updateMessage("Finding text… " + String.format("%,d", found) + " found");
+                }, this::isCancelled);
+            }
+        };
+        task.setOnSucceeded(e -> {
+            if (gen != d.generation || task != d.searchTask) {
+                return;
+            }
+            SearchEngine.Result r = task.getValue();
+            if (r == null) {
+                return;
+            }
+            d.searchResult = r;
+            d.searchModCount = modCount;
+            d.searchIncomplete = incomplete;
+            setSearchCount(d, String.format("%,d found", r.matchCount()) + (incomplete ? " …" : ""));
+            if (jump && r.matchingLineCount() > 0) {
+                selectMatch(d, r.line(0), 0, true);
+            }
+        });
+        task.setOnFailed(e -> {
+            Throwable ex = task.getException();
+            util.showError("Error while searching", ex instanceof Exception x ? x : new Exception(ex));
+        });
+        d.searchTask = task;
+        submit(task);
+    }
+
+    private void setSearchCount(Doc d, String text) {
+        d.searchCountText = text;
+        if (d == current()) {
+            showSearchCount(text);
+        }
+    }
+
+    private void showSearchCount(String text) {
+        if (text != null) {
+            if (!vboxSearchOptions.getChildren().contains(searchQuantityLabel)) {
+                vboxSearchOptions.getChildren().add(searchQuantityLabel);
+            }
+            searchQuantityLabel.setVisible(true);
+            vboxSearchOptions.setAlignment(Pos.CENTER_LEFT);
+            searchQuantityLabel.setText(text);
+        } else {
+            searchQuantityLabel.setVisible(false);
+            vboxSearchOptions.getChildren().remove(searchQuantityLabel);
+            vboxSearchOptions.setAlignment(Pos.CENTER);
+        }
+    }
+
+    @FXML
+    private void ScrollNextAction(ActionEvent event) {
+        findNext();
+    }
+
+    @FXML
+    private void ScrollPrevAction(ActionEvent event) {
+        findPrevious();
+    }
+
+    private void findNext() {
+        Doc d = current();
+        if (d == null) {
+            return;
+        }
+        SearchEngine.Result r = d.searchResult;
+        if (r == null) {
+            runSearch(d, true);
+            return;
+        }
+        SelectionSegment sel = d.textarea.getSelection();
+        TextPos from = sel == null ? TextPos.ZERO : sel.getMax();
+        int line = from.index();
+        if (selectMatch(d, line, from.offset(), true)) {
+            return;
+        }
+        // following lines with matches (re-checked: the text may have changed)
+        int n = r.nextLine(line);
+        int guard = 0;
+        while (n >= 0 && guard++ < 10_000) {
+            if (selectMatch(d, n, 0, true)) {
+                return;
+            }
+            n = r.nextLine(n);
+        }
+        // wrap around
+        if (r.matchingLineCount() > 0 && r.line(0) <= line) {
+            selectMatch(d, r.line(0), 0, true);
+        }
+    }
+
+    private void findPrevious() {
+        Doc d = current();
+        if (d == null) {
+            return;
+        }
+        SearchEngine.Result r = d.searchResult;
+        if (r == null) {
+            runSearch(d, true);
+            return;
+        }
+        SelectionSegment sel = d.textarea.getSelection();
+        TextPos from = sel == null ? TextPos.ZERO : sel.getMin();
+        int line = from.index();
+        if (selectMatch(d, line, from.offset(), false)) {
+            return;
+        }
+        int n = r.previousLine(line);
+        int guard = 0;
+        while (n >= 0 && guard++ < 10_000) {
+            if (selectMatch(d, n, Integer.MAX_VALUE, false)) {
+                return;
+            }
+            n = r.previousLine(n);
+        }
+        int count = r.matchingLineCount();
+        if (count > 0 && r.line(count - 1) >= line) {
+            selectMatch(d, r.line(count - 1), Integer.MAX_VALUE, false);
+        }
+    }
+
+    /**
+     * Selects a match in the given line.
+     *
+     * @param forward true: first match starting at or after offset; false:
+     * last match starting before offset
+     */
+    private boolean selectMatch(Doc d, int line, int offset, boolean forward) {
+        if (line < 0 || line >= d.model.size()) {
+            return false;
+        }
+        String text = d.model.getPlainText(line);
+        int len = text.length();
+        // a match may continue into the next row when the line has a soft break
+        boolean cont = d.model.isContinued(line) && line + 1 < d.model.size();
+        String joined = cont ? text + d.model.getPlainText(line + 1) : text;
+        Matcher m = d.searchResult.pattern().matcher(joined);
+        int start = -1;
+        int end = -1;
+        int searchFrom = Math.min(Math.max(offset, 0), len);
+        if (forward) {
+            if (m.find(searchFrom)) {
+                do {
+                    if (m.start() >= len && len > 0) {
+                        break; // starts in the next row: found there
+                    }
+                    if (m.end() > m.start()) {
+                        start = m.start();
+                        end = m.end();
+                        break;
+                    }
+                } while (m.find());
+            }
+        } else {
+            while (m.find()) {
+                if (m.start() >= searchFrom || (m.start() >= len && len > 0)) {
+                    break;
+                }
+                if (m.end() > m.start()) {
+                    start = m.start();
+                    end = m.end();
+                }
+            }
+        }
+        if (start < 0) {
+            return false;
+        }
+        TextPos endPos = end <= len
+                ? TextPos.ofLeading(line, end)
+                : TextPos.ofLeading(line + 1, end - len);
+        d.textarea.select(TextPos.ofLeading(line, start), endPos);
+        return true;
+    }
+
+    // ====================================================== settings / access
+    /** True while any document still loads, searches or saves (self test). */
+    public boolean isBusy() {
+        for (Doc d : docs()) {
+            if (running(d.indexTask) || running(d.searchTask) || running(d.saveTask)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** One line per open document, used by the self test of the native build. */
+    public String selfTestReport() {
+        StringBuilder sb = new StringBuilder();
+        for (Doc d : docs()) {
+            sb.append("tab=").append(d.name())
+                    .append(" | ").append(d.linesText)
+                    .append(" | ").append(d.sizeText)
+                    .append(" | encoding=").append(d.encoding == null ? "-" : d.encoding.displayName())
+                    .append(" | language=").append(d.decorator.language())
+                    .append(" | editable=").append(d.textarea.isEditable())
+                    .append('\n');
+        }
+        return sb.toString();
+    }
+
+    public CodeArea getTextarea() {
+        return area();
     }
 
     public ExecutorService getExecutor() {
@@ -412,79 +1270,10 @@ public class JEditFXController implements Initializable {
 
     public void setFontSize(int fontSize) {
         this.fontSize = fontSize;
-        String st = "-fx-font-size: " + fontSize + "pt;";
-        textarea.setStyle(st);
-    }
-
-    @FXML
-    private void searchAction(KeyEvent event) {
-        if (event.getCode() == KeyCode.ENTER) {
-            searchQuantityLabel.setVisible(false);
-            progressLabel.setVisible(true);
-            progressLabel.setText("Finding text...");
-            /*Task<StyleSpans<Collection<String>>> task = new Task<StyleSpans<Collection<String>>>() {
-                @Override
-                protected StyleSpans<Collection<String>> call() throws Exception {
-                    Pattern pattern;
-                    if (expertSearch.isSelected() == true) {
-                        pattern = Pattern.compile(searchField.getText());
-                    } else {
-                        pattern = Pattern.compile("(?i:" + searchField.getText() + ")");
-                    }
-                    return computeHighlighting(pattern, textarea.getText());
-                }
-            };
-            task.setOnSucceeded((WorkerStateEvent t) -> {
-                progressLabel.setVisible(false);
-                textarea2.setStyleSpans(0, (StyleSpans<Collection<String>>) t.getSource().getValue());
-                for (Paragraph<Collection<String>, String, Collection<String>> p : textarea2.getParagraphs()) {
-                    if (p.getStyleSpans().getSpanCount() > 1) {
-                        textarea2.showParagraphInViewport(textarea2.getParagraphs().indexOf(p));
-                        textarea2.moveTo(textarea2.getParagraphs().indexOf(p), 0);
-                        break;
-                    }
-                }
-            });
-            task.setOnFailed((WorkerStateEvent t) -> {
-                progressLabel.setVisible(false);
-            });
-            executor.submit(task);*/
-        }
-    }
-
-    /*private StyleSpans<Collection<String>> computeHighlighting(Pattern patter, String text) {
-        Matcher matcher = patter.matcher(text);
-        int lastKwEnd = 0;
-        StyleSpansBuilder<Collection<String>> spansBuilder
-                = new StyleSpansBuilder<>();
-        AtomicInteger m = new AtomicInteger(0);
-        while (matcher.find()) {
-            spansBuilder.add(Collections.emptyList(), matcher.start() - lastKwEnd);
-            spansBuilder.add(Collections.singleton("highlight"), matcher.end() - matcher.start());
-            lastKwEnd = matcher.end();
-            m.addAndGet(1);
-        }
-        Platform.runLater(() -> {
-            if (!searchField.getText().equalsIgnoreCase("")) {
-                vboxSearchOptions.getChildren().add(searchQuantityLabel);
-                searchQuantityLabel.setVisible(true);
-                vboxSearchOptions.setAlignment(Pos.CENTER_LEFT);
-                searchQuantityLabel.setText(m + " found");
-            } else {
-                searchQuantityLabel.setVisible(false);
-                vboxSearchOptions.getChildren().remove(searchQuantityLabel);
-                vboxSearchOptions.setAlignment(Pos.CENTER);
+        for (Doc d : docs()) {
+            if (d.textarea != null) {
+                d.textarea.setFont(Font.font("Monospaced", fontSize));
             }
-        });
-        spansBuilder.add(Collections.emptyList(), text.length() - lastKwEnd);
-        return spansBuilder.create();
-    }*/
-    @FXML
-    private void ScrollNextAction(ActionEvent event) {
+        }
     }
-
-    @FXML
-    private void ScrollPrevAction(ActionEvent event) {
-    }
-
 }

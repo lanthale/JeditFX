@@ -2,12 +2,14 @@ package at.itarchitects.jeditfx;
 
 import java.io.File;
 import javafx.application.Application;
+import javafx.application.Platform;
 import javafx.fxml.FXMLLoader;
 import javafx.scene.Parent;
 import javafx.scene.Scene;
 import javafx.stage.Stage;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.logging.FileHandler;
 import java.util.logging.Handler;
@@ -18,10 +20,34 @@ import java.util.prefs.BackingStoreException;
 import java.util.prefs.Preferences;
 import javafx.scene.image.Image;
 import javafx.stage.WindowEvent;
+import org.kordamp.ikonli.IkonHandler;
+import org.kordamp.ikonli.fontawesome.FontAwesomeIkonHandler;
+import org.kordamp.ikonli.javafx.IkonResolver;
+import org.kordamp.ikonli.themify.ThemifyIkonHandler;
+import us.hebi.graalvm.reachability.annotations.Reachable;
+import us.hebi.graalvm.reachability.annotations.ReachableFxResources;
 
 /**
- * JavaFX App
+ * JavaFX App.
+ * <p>
+ * The annotations generate the GraalVM reachability metadata for the native
+ * build at compile time: FXML/CSS (and the classes they use reflectively),
+ * the images and the icon fonts of Ikonli.
  */
+@ReachableFxResources({
+    "/fxml/*.fxml",
+    "/fxml/*.css",
+    "/img/*.png"
+})
+@Reachable(condition = Object.class, resources = {
+    "/META-INF/resources/fontawesome/**",
+    "/META-INF/resources/themify/**"
+})
+// enums the FXML loader converts attribute values into (e.g. shortcut="DOWN")
+@Reachable(classes = {
+    javafx.scene.input.KeyCombination.ModifierValue.class,
+    javafx.scene.input.KeyCode.class
+})
 public class App extends Application {
 
     private static Scene scene;
@@ -38,40 +64,70 @@ public class App extends Application {
     private static final double DEFAULT_HEIGHT = 500;
     private static final boolean DEFAULT_MAXIMIZED = false;
     private static final String NODE_NAME = "JeditFX";
+    private static final long MAIN_START = System.nanoTime();
+    private static final Logger LOG = Logger.getLogger("at.itarchitects.jeditfx");
     private FXMLLoader fxmlLoader;
     private static File fileToLoad;
+    private static Stage stageRef;
+    private static volatile boolean started;
     private static JEditFXController controller;
 
-    public App() {
-        com.sun.glass.ui.Application glassApp = com.sun.glass.ui.Application.GetApplication();
-        glassApp.setEventHandler(new com.sun.glass.ui.Application.EventHandler() {
-            @Override
-            public void handleOpenFilesAction(com.sun.glass.ui.Application app, long time, String[] filenames) {
-                if (filenames.length > 1) {
-                    super.handleOpenFilesAction(app, time, filenames);
-                    Logger.getLogger("at.itarchitects.jeditfx").log(Level.SEVERE, "Parameters size " + filenames.length);
-                    if (controller == null) {
-                        Logger.getLogger("at.itarchitects.jeditfx").log(Level.SEVERE, "Getting File to load " + fileToLoad);
-                        fxmlLoader = new FXMLLoader(getClass().getResource("/fxml/jeditform.fxml"));
-                        try {
-                            root = (Parent) fxmlLoader.load();
-                        } catch (IOException ex) {
-                            Logger.getLogger(App.class.getName()).log(Level.SEVERE, null, ex);
-                        }
-                        //scene = new Scene(root, 640, 480);
-                        controller = fxmlLoader.getController();
-                        Logger.getLogger("at.itarchitects.jeditfx").log(Level.ALL, "Getting File to load " + filenames[0]);
-                        Logger.getLogger("at.itarchitects.jeditfx").log(Level.ALL, "Getting File to load " + filenames[1]);                        
-                        File targetFile = new File(filenames[1]);
-                        Logger.getLogger("at.itarchitects.jeditfx").log(Level.SEVERE, "Getting File to load " + filenames[0]);
-                        if (targetFile.isDirectory() == false) {
-                            controller.setFile(targetFile);
-                            controller.openFileAction(null);
-                        }
-                    }
-                }
+    /** Command line of main(). */
+    private static List<String> commandLine = List.of();
+
+    /** Files the OS asked to open before the window was ready. */
+    private static final List<File> pendingFiles = new ArrayList<>();
+
+    /** Called from any thread when the OS asks to open files. */
+    private static void requestOpen(List<File> requested) {
+        List<File> files = new ArrayList<>();
+        for (File f : requested) {
+            if (f.isFile()) {
+                files.add(f);
             }
-        });
+        }
+        LOG.log(Level.INFO, "Open files request: {0}", files);
+        if (files.isEmpty()) {
+            return;
+        }
+        synchronized (pendingFiles) {
+            if (!started) {
+                pendingFiles.addAll(files); // taken by start()
+                return;
+            }
+        }
+        Platform.runLater(() -> openFromSystem(files));
+    }
+
+    /** Opens files requested by the OS (FX thread, after start()). */
+    private static void openFromSystem(List<File> files) {
+        controller.openFiles(files);
+        if (stageRef != null) {
+            if (stageRef.isIconified()) {
+                stageRef.setIconified(false);
+            }
+            stageRef.toFront();
+        }
+    }
+
+    /**
+     * In the native image the Ikonli icon packs are not found by the service
+     * loader (the native build excludes the broken IkonliIkonResolver entry of
+     * ikonli-core and with it the whole IkonHandler service), so the packs used
+     * by the FXML are registered here, including their fonts.
+     */
+    private static void registerIconFontsInNativeImage() {
+        if (System.getProperty("org.graalvm.nativeimage.imagecode") == null) {
+            return; // JVM: found via META-INF/services
+        }
+        IkonResolver resolver = IkonResolver.getInstance();
+        for (IkonHandler handler : new IkonHandler[]{new FontAwesomeIkonHandler(), new ThemifyIkonHandler()}) {
+            java.net.URL font = handler.getFontResource();
+            if (font != null) {
+                handler.setFont(javafx.scene.text.Font.loadFont(font.toExternalForm(), 16));
+            }
+            resolver.registerHandler(handler);
+        }
     }
 
     @Override
@@ -92,9 +148,12 @@ public class App extends Application {
         stage.setMaximized(maximized);
 
         stage.setOnCloseRequest((final WindowEvent event) -> {
-            saveSettings(stage, controller);
+            // the controller asks for unsaved changes and exits itself
+            event.consume();
+            controller.exit();
         });
 
+        registerIconFontsInNativeImage();
         if (fxmlLoader == null) {
             fxmlLoader = new FXMLLoader(getClass().getResource("/fxml/jeditform.fxml"));
         }
@@ -109,6 +168,7 @@ public class App extends Application {
         if (controller == null) {
             controller = fxmlLoader.getController();
         }
+        controller.init(stage);
         controller.setWrapText(pref.getBoolean("WRAPTEXT", false));
         controller.setFontSize(pref.getInt("FONTSIZE", 11));
 
@@ -116,13 +176,54 @@ public class App extends Application {
         stage.getIcons().add(new Image(getClass().getResourceAsStream("/img/icon_256x256.png")));
         stage.show();
 
-        Parameters params = getParameters();
-        List<String> list = params.getRaw();
-        if (!list.isEmpty()) {
-            Logger.getLogger(App.class.getName()).log(Level.SEVERE, "Loading from cmd as param");
-            controller.setFile(new File(params.getRaw().get(0)));
-            controller.openFileAction(null);
+        stageRef = stage;
+        List<File> toOpen = new ArrayList<>();
+        for (String arg : commandLine) {
+            File f = new File(arg);
+            if (f.isFile()) {
+                toOpen.add(f);
+            }
         }
+        synchronized (pendingFiles) {
+            started = true;
+            toOpen.addAll(pendingFiles);
+            pendingFiles.clear();
+        }
+        if (!toOpen.isEmpty()) {
+            LOG.log(Level.INFO, "Opening at start: {0}", toOpen);
+            controller.openFiles(toOpen);
+        }
+        if (Boolean.getBoolean("jeditfx.selftest")) {
+            startSelfTest();
+        }
+    }
+
+    /**
+     * Self test for the native build ({@code -Djeditfx.selftest=true}):
+     * reports the startup time, waits until the files given on the command
+     * line are loaded, prints the state of every tab and exits.
+     * {@code -Djeditfx.selftest.minMs=...} waits at least that long, e.g. for
+     * files sent by the Finder as open-files event.
+     */
+    private static void startSelfTest() {
+        long shown = System.nanoTime();
+        System.out.println("SELFTEST startup-ms=" + (shown - MAIN_START) / 1_000_000);
+        javafx.animation.Timeline poll = new javafx.animation.Timeline();
+        poll.getKeyFrames().add(new javafx.animation.KeyFrame(javafx.util.Duration.millis(200), e -> {
+            long elapsed = System.nanoTime() - shown;
+            boolean timeout = elapsed > 60_000_000_000L;
+            boolean waited = elapsed >= Long.getLong("jeditfx.selftest.minMs", 0L) * 1_000_000L;
+            if ((waited && !controller.isBusy()) || timeout) {
+                poll.stop();
+                System.out.print(controller.selfTestReport());
+                System.out.println("SELFTEST " + (timeout ? "TIMEOUT" : "OK") + " total-ms="
+                        + (System.nanoTime() - MAIN_START) / 1_000_000);
+                System.out.flush();
+                Runtime.getRuntime().halt(timeout ? 1 : 0);
+            }
+        }));
+        poll.setCycleCount(javafx.animation.Animation.INDEFINITE);
+        poll.play();
     }
 
     public static void saveSettings(Stage stage, JEditFXController controller) {
@@ -173,16 +274,6 @@ public class App extends Application {
     }
 
     public static void main(String[] args) {
-        /*Platform.runLater(() -> {
-            if (java.awt.Desktop.getDesktop().isSupported(Desktop.Action.APP_OPEN_FILE)) {
-                Desktop.getDesktop().setOpenFileHandler(event -> {
-                    fileToLoad = event.getFiles().get(0);
-                    Logger.getLogger("at.itarchitects.jeditfx").log(Level.SEVERE, "Getting File to load " + fileToLoad);
-                    controller.setFile(event.getFiles().get(0));
-                    controller.openFileAction(null);
-                });
-            }
-        });*/
         try {
             String appData = getAppData();
             Logger logger = Logger.getLogger("at.itarchitects.jeditfx");
@@ -192,6 +283,11 @@ public class App extends Application {
             logger.setLevel(Level.ALL);
             handler.setFormatter(new SimpleFormatter());
             Logger.getLogger(App.class.getName()).log(Level.SEVERE, "Starting app");
+            commandLine = List.of(args);
+            if (System.getProperty("os.name", "").toLowerCase().contains("mac")) {
+                // files of the Finder / Dock, before JavaFX starts (see MacOpenFiles)
+                MacOpenFiles.install(f -> requestOpen(List.of(f)));
+            }
             launch(args);
             Logger.getLogger(App.class.getName()).log(Level.SEVERE, "finished");
         } catch (IOException | SecurityException ex) {
