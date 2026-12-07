@@ -29,7 +29,7 @@ Installers (DMG for macOS on Apple Silicon, MSI for Windows, DEB for Linux) are 
 The installers contain a GraalVM native image, so no Java installation is needed and the editor starts in well under a second.
 
 ## Building
-Requirements: Maven and [Oracle GraalVM](https://www.graalvm.org/) 25.0.5 (Java 25) as `JAVA_HOME`.
+Requirements: Maven and [Oracle GraalVM](https://www.graalvm.org/) for JDK 25 (25.0.4 or later) as `JAVA_HOME`.
 For Windows, the native image needs the Visual Studio build tools and the MSI needs the WiX Toolset;
 for Linux, the GTK 3 development packages.
 
@@ -52,8 +52,8 @@ The native profile compiles the application with GraalVM `native-image`, linking
 (`src/native/native-package.sh`). Start the executable with `-Djeditfx.selftest=true <files>` to check
 that it opens the files and exits.
 
-The GitHub workflow builds, tests and packages the installers for all three platforms when a tag is pushed
-and attaches them to the release of that tag.
+The GitHub workflow builds, tests and packages the installers for all three platforms when a tag `v*` is pushed
+(e.g. `v1.1.0`, which also sets the installer version) and attaches them to the release of that tag.
 
 ## Open topics
 - Auto indent

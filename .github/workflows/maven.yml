@@ -3,20 +3,24 @@
 #
 #   GraalVM compile -> native image -> self test -> jpackage installer -> release asset
 #
-# Runs for tags (uploads the installers to the release of the tag) and can be
-# started manually (installers are kept as workflow artifacts).
+# Runs on a tag v* (creates the release of the tag if needed and attaches the
+# installers); started manually the installers are only kept as artifacts.
 
 name: Native build
 
 on:
   push:
-    tags:
-      - '*'
+    tags: ['v*']
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 env:
-  # must match the GraalVM line supported by jfx-static-feature (see pom.xml)
-  GRAALVM_JAVA_VERSION: '25.0.5'
+  # Newest Oracle GraalVM for JDK 25 (currently 25.0.4 = GraalVM 25.4, which
+  # StaticFX confirms for jfx-static-libs 27.0.1 + jfx-static-feature 1.1.1).
+  # Only public releases can be downloaded: 25.0.5 / 25.5.5 cannot.
+  GRAALVM_JAVA_VERSION: '25'
 
 jobs:
   build:
@@ -34,6 +38,7 @@ jobs:
             name: linux-x64
             installer: JeditFX/target/*.deb
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     defaults:
       run:
         shell: bash
@@ -49,6 +54,24 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           cache: 'maven'
 
+      # Maven Central answers GitHub runners now and then with HTTP 429 (rate
+      # limit); Google's mirror of Central does not.
+      - name: Maven mirror
+        run: |
+          mkdir -p ~/.m2
+          cat > ~/.m2/settings.xml <<'EOF'
+          <settings>
+            <mirrors>
+              <mirror>
+                <id>google-maven-central</id>
+                <name>Google mirror of Maven Central</name>
+                <url>https://maven-central.storage-download.googleapis.com/maven2/</url>
+                <mirrorOf>central</mirrorOf>
+              </mirror>
+            </mirrors>
+          </settings>
+          EOF
+
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
         run: |
@@ -56,11 +79,21 @@ jobs:
           sudo apt-get install -y build-essential zlib1g-dev libgtk-3-dev libxtst-dev \
             libgl1-mesa-dev libpango1.0-dev xvfb fakeroot
 
+      # Installer version: the tag without "v", manually started the one of pom.xml
+      - name: Version
+        id: version
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            echo "args=-Dapp.version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          else
+            echo "args=" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Unit tests
-        run: mvn -B test -f JeditFX/pom.xml
+        run: mvn -B -ntp test -f JeditFX/pom.xml
 
       - name: Native image
-        run: mvn -B -Pnative -DskipTests -Dexec.skip package -f JeditFX/pom.xml
+        run: mvn -B -ntp -Pnative -DskipTests -Dexec.skip package -f JeditFX/pom.xml
 
       - name: Self test of the native executable
         run: |
@@ -74,7 +107,7 @@ jobs:
           fi
 
       - name: Installer (jpackage)
-        run: mvn -B -Pnative -DskipTests exec:exec@native-installer -f JeditFX/pom.xml
+        run: mvn -B -ntp -Pnative -DskipTests ${{ steps.version.outputs.args }} exec:exec@native-installer -f JeditFX/pom.xml
 
       - name: Rename installer with platform
         run: for f in ${{ matrix.installer }}; do mv "$f" "JeditFX/target/JeditFX-${{ github.ref_name }}-${{ matrix.name }}.${f##*.}"; done
@@ -85,17 +118,8 @@ jobs:
           name: JeditFX-${{ matrix.name }}
           path: ${{ matrix.installer }}
 
-      - name: Get release
+      - name: Attach to the release
         if: startsWith(github.ref, 'refs/tags/')
-        id: get_release
-        uses: bruceadams/get-release@v1.3.2
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-
-      - name: Upload release asset
-        if: startsWith(github.ref, 'refs/tags/')
-        uses: csexton/release-asset-action@v3
+        uses: softprops/action-gh-release@v2
         with:
-          pattern: ${{ matrix.installer }}
-          release-url: ${{ steps.get_release.outputs.upload_url }}
-          github-token: ${{ secrets.GITHUB_TOKEN }}
+          files: ${{ matrix.installer }}
