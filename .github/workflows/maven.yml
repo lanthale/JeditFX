@@ -17,10 +17,13 @@ permissions:
   contents: write
 
 env:
-  # Newest Oracle GraalVM release for JDK 25 ('25' alone only gives the
-  # older public 25.0.x line). GraalVM 25.6 needs jfx-static-feature 1.2 and
-  # jfx-static-libs 27.0.1-1 (see pom.xml).
-  GRAALVM_JAVA_VERSION: '25i-latest'
+  # Newest Oracle GraalVM innovation release for JDK 25 (currently 25.6.5.1,
+  # from gds.oracle.com). setup-graalvm only knows '<major>i-latest' in its
+  # 'version' input; java-version '25' alone gives the older 25.0.x line.
+  # GraalVM 25.6 needs jfx-static-feature 1.2 and jfx-static-libs 27.0.1-1
+  # (see pom.xml).
+  GRAALVM_VERSION: '25i-latest'
+  JAVA_VERSION: '25'
 
 jobs:
   build:
@@ -49,7 +52,8 @@ jobs:
       - name: Set up GraalVM
         uses: graalvm/setup-graalvm@v1
         with:
-          java-version: ${{ env.GRAALVM_JAVA_VERSION }}
+          version: ${{ env.GRAALVM_VERSION }}
+          java-version: ${{ env.JAVA_VERSION }}
           distribution: 'graalvm'
           github-token: ${{ secrets.GITHUB_TOKEN }}
           cache: 'maven'
