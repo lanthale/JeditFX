@@ -14,6 +14,7 @@ import java.io.File;
 import java.io.IOException;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -23,6 +24,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.Level;
 import java.util.logging.Logger;
+import java.util.regex.MatchResult;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
@@ -54,6 +56,7 @@ import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyEvent;
 import javafx.scene.input.TransferMode;
 import javafx.scene.layout.AnchorPane;
+import javafx.scene.layout.HBox;
 import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
 import javafx.scene.paint.Color;
@@ -118,6 +121,12 @@ public class JEditFXController implements Initializable {
     private Label searchQuantityLabel;
     @FXML
     private VBox vboxSearchOptions;
+    @FXML
+    private CheckBox replaceToggle;
+    @FXML
+    private HBox replaceBox;
+    @FXML
+    private TextField replaceField;
 
     private Stage stage;
     private ExecutorService executor;
@@ -138,6 +147,11 @@ public class JEditFXController implements Initializable {
         DocumentEncoding encoding = new DocumentEncoding(StandardCharsets.UTF_8, 0);
         OriginalFile original;
         long savedModCount;
+        /**
+         * Result of "Replace All" that has not been saved yet: the document
+         * reads this temporary file instead of {@link #file}.
+         */
+        Path workingCopy;
         int generation;
         int pendingCaretLine = -1;
         Task<?> indexTask;
@@ -183,7 +197,7 @@ public class JEditFXController implements Initializable {
         }
 
         boolean isDirty() {
-            return model != null && model.content().modCount() != savedModCount;
+            return workingCopy != null || (model != null && model.content().modCount() != savedModCount);
         }
 
         /** Unnamed, unmodified and empty: may be replaced by an opened file. */
@@ -237,6 +251,19 @@ public class JEditFXController implements Initializable {
         searchQuantityLabel.setVisible(false);
         vboxSearchOptions.setAlignment(Pos.CENTER);
         vboxSearchOptions.getChildren().remove(searchQuantityLabel);
+        replaceBox.visibleProperty().bind(replaceToggle.selectedProperty());
+        replaceBox.managedProperty().bind(replaceToggle.selectedProperty());
+        replaceToggle.selectedProperty().addListener((obs, o, n) -> {
+            if (n) {
+                replaceField.requestFocus();
+            }
+        });
+        Tooltip escapes = new Tooltip("""
+                \\n = LF, \\r = CR, \\t = Tab, \\\\ = backslash
+                e.g. \\r\\n -> \\n converts CR/LF to LF
+                Expert: regular expression, \\R = any line break, $1 = group 1""");
+        searchField.setTooltip(escapes);
+        replaceField.setTooltip(escapes);
         fileChooser.setInitialDirectory(new File(System.getProperty("user.home")));
         fileChooser.getExtensionFilters().addAll(
                 new FileChooser.ExtensionFilter("All Files", "*.*"),
@@ -480,6 +507,7 @@ public class JEditFXController implements Initializable {
     private void closeDoc(Doc d) {
         runAfterConfirm(d, () -> {
             release(d);
+            discardWorkingCopy(d);
             tabbedPane.getTabs().remove(d.tab);
             if (tabbedPane.getTabs().isEmpty()) {
                 newDocument();
@@ -521,13 +549,31 @@ public class JEditFXController implements Initializable {
 
     /** Loads the file into the document (any previous content is dropped). */
     private void loadFile(Doc d, File f, int caretLine) {
+        loadFile(d, f, f.toPath(), null, caretLine);
+    }
+
+    /**
+     * Loads the document from source, which is either the file itself or a
+     * working copy of it (the result of "Replace All").
+     *
+     * @param f the file of the document (may be null for a working copy)
+     * @param knownEncoding encoding of source, null to detect it
+     */
+    private void loadFile(Doc d, File f, Path source, DocumentEncoding knownEncoding, int caretLine) {
+        Path oldCopy = d.workingCopy;
         release(d);
+        d.workingCopy = f != null && source.equals(f.toPath()) ? null : source;
+        if (oldCopy != null && !oldCopy.equals(d.workingCopy)) {
+            deleteQuietly(oldCopy);
+        }
         final int gen = d.generation;
         d.file = f;
         d.pendingCaretLine = caretLine;
-        fileChooser.setInitialDirectory(f.getParentFile());
+        if (f != null) {
+            fileChooser.setInitialDirectory(f.getParentFile());
+        }
         d.linesText = "Lines: …";
-        d.sizeText = "Size: " + formatSize(f.length());
+        d.sizeText = "Size: " + formatSize(source.toFile().length());
         // empty placeholder until the first lines are indexed
         installEditor(d, new LargeFileModel(new FileBackedContent()));
         d.textarea.setEditable(false);
@@ -543,8 +589,8 @@ public class JEditFXController implements Initializable {
             @Override
             protected Void call() throws Exception {
                 updateMessage("Detecting encoding…");
-                Path path = f.toPath();
-                DocumentEncoding enc = DocumentEncoding.detect(path);
+                Path path = source;
+                DocumentEncoding enc = knownEncoding != null ? knownEncoding : DocumentEncoding.detect(path);
                 OriginalFile orig = new OriginalFile(path, enc);
                 Platform.runLater(() -> {
                     if (gen == d.generation) {
@@ -578,7 +624,7 @@ public class JEditFXController implements Initializable {
         task.setOnFailed(e -> {
             if (gen == d.generation) {
                 Throwable ex = task.getException();
-                util.showError("Error reading file " + f.getAbsolutePath(),
+                util.showError("Error reading file " + source.toAbsolutePath(),
                         ex instanceof Exception x ? x : new Exception(ex));
             }
         });
@@ -712,6 +758,7 @@ public class JEditFXController implements Initializable {
         runAfterConfirmAll(docs(), () -> {
             for (Doc d : docs()) {
                 release(d);
+                discardWorkingCopy(d);
             }
             Window w = window();
             if (w instanceof Stage s) {
@@ -821,10 +868,7 @@ public class JEditFXController implements Initializable {
         final File dest = target.getAbsoluteFile();
         final DocumentSnapshot snap = d.model.content().snapshot();
         final DocumentEncoding enc = d.encoding;
-        LineIndex.Snapshot idx = d.model.content().indexSnapshot();
-        final LineIndex.Terminator sep = idx != null && idx.terminator() != null
-                ? idx.terminator()
-                : (System.lineSeparator().equals("\r\n") ? LineIndex.Terminator.CRLF : LineIndex.Terminator.LF);
+        final LineIndex.Terminator sep = snap.separator();
         final int caretLine = d.textarea.getCaretPosition() == null ? 0 : d.textarea.getCaretPosition().index();
         final int gen = d.generation;
         d.textarea.setEditable(false);
@@ -843,6 +887,7 @@ public class JEditFXController implements Initializable {
                 return;
             }
             File previous = d.file;
+            Path copy = d.workingCopy;
             try {
                 // the original file must be closed before it can be replaced (Windows)
                 release(d);
@@ -853,7 +898,9 @@ public class JEditFXController implements Initializable {
                 }
             } catch (IOException ex) {
                 util.showError("Error writing file " + dest.getAbsolutePath(), ex);
-                if (previous != null) {
+                if (copy != null) {
+                    loadFile(d, previous, copy, enc, caretLine);
+                } else if (previous != null) {
                     loadFile(d, previous, caretLine);
                 }
             }
@@ -1169,6 +1216,14 @@ public class JEditFXController implements Initializable {
         }
     }
 
+    /** A match in the editor. */
+    private record Found(TextPos start, TextPos end, MatchResult match) {
+
+    }
+
+    /** Matches longer than this (in characters) cannot be selected. */
+    private static final int SELECT_LIMIT = 1024 * 1024;
+
     /**
      * Selects a match in the given line.
      *
@@ -1176,50 +1231,303 @@ public class JEditFXController implements Initializable {
      * last match starting before offset
      */
     private boolean selectMatch(Doc d, int line, int offset, boolean forward) {
-        if (line < 0 || line >= d.model.size()) {
+        Found f = findMatch(d, d.searchResult.pattern(), line, offset, forward);
+        if (f == null) {
             return false;
         }
-        String text = d.model.getPlainText(line);
+        d.textarea.select(f.start(), f.end());
+        return true;
+    }
+
+    /**
+     * Finds a (non empty) match that starts in the given line. The line is
+     * joined with its terminator and, as long as the pattern needs more text,
+     * with the following lines, so that matches across line breaks are found
+     * like by the search.
+     *
+     * @param forward true: first match starting at or after offset; false:
+     * last match starting before offset (Integer.MAX_VALUE: before the end of
+     * the line including its terminator)
+     */
+    private static Found findMatch(Doc d, Pattern pattern, int line, int offset, boolean forward) {
+        FileBackedContent c = d.model.content();
+        if (line < 0 || line >= c.size()) {
+            return null;
+        }
+        String text = c.getText(line);
         int len = text.length();
-        // a match may continue into the next row when the line has a soft break
-        boolean cont = d.model.isContinued(line) && line + 1 < d.model.size();
-        String joined = cont ? text + d.model.getPlainText(line + 1) : text;
-        Matcher m = d.searchResult.pattern().matcher(joined);
-        int start = -1;
-        int end = -1;
-        int searchFrom = Math.min(Math.max(offset, 0), len);
-        if (forward) {
-            if (m.find(searchFrom)) {
-                do {
-                    if (m.start() >= len && len > 0) {
-                        break; // starts in the next row: found there
-                    }
-                    if (m.end() > m.start()) {
-                        start = m.start();
-                        end = m.end();
+        int lineEnd = len + c.terminator(line).length();
+        StringBuilder sb = new StringBuilder(lineEnd + 64).append(text).append(c.terminator(line));
+        List<int[]> rows = new ArrayList<>(); // {offset in sb, text length}
+        rows.add(new int[]{0, len});
+        int last = line;
+        int searchFrom = forward || offset != Integer.MAX_VALUE
+                ? Math.min(Math.max(offset, 0), len) : lineEnd;
+        while (true) {
+            Matcher m = pattern.matcher(sb);
+            MatchResult found = null;
+            if (forward) {
+                if (m.find(searchFrom)) {
+                    do {
+                        if (m.start() >= lineEnd) {
+                            break; // starts in the next line: found there
+                        }
+                        if (m.end() > m.start()) {
+                            found = m.toMatchResult();
+                            break;
+                        }
+                    } while (m.find());
+                }
+            } else {
+                while (m.find()) {
+                    if (m.start() >= searchFrom || m.start() >= lineEnd) {
                         break;
                     }
-                } while (m.find());
-            }
-        } else {
-            while (m.find()) {
-                if (m.start() >= searchFrom || (m.start() >= len && len > 0)) {
-                    break;
-                }
-                if (m.end() > m.start()) {
-                    start = m.start();
-                    end = m.end();
+                    if (m.end() > m.start()) {
+                        found = m.toMatchResult();
+                    }
                 }
             }
+            if (m.hitEnd() && last + 1 < c.size() && sb.length() < SELECT_LIMIT) {
+                // the result may change with more text: double the joined text
+                int target = sb.length() * 2 + 256;
+                while (sb.length() < target && last + 1 < c.size()) {
+                    last++;
+                    String t = c.getText(last);
+                    rows.add(new int[]{sb.length(), t.length()});
+                    sb.append(t).append(c.terminator(last));
+                }
+                continue;
+            }
+            if (found == null) {
+                return null;
+            }
+            return new Found(position(c, line, rows, found.start()), position(c, line, rows, found.end()), found);
         }
-        if (start < 0) {
+    }
+
+    /** Editor position of an offset in the joined text of findMatch. */
+    private static TextPos position(FileBackedContent c, int line, List<int[]> rows, int p) {
+        int i = rows.size() - 1;
+        while (i > 0 && rows.get(i)[0] > p) {
+            i--;
+        }
+        int off = p - rows.get(i)[0];
+        int index = line + i;
+        if (off > rows.get(i)[1]) {
+            // inside a line terminator: behind the line break
+            return index + 1 < c.size() ? TextPos.ofLeading(index + 1, 0) : TextPos.ofLeading(index, rows.get(i)[1]);
+        }
+        return TextPos.ofLeading(index, off);
+    }
+
+    // ================================================================ replace
+    @FXML
+    private void replaceKeyAction(KeyEvent event) {
+        if (event.getCode() == KeyCode.ENTER) {
+            replaceOneAction(null);
+            event.consume();
+        } else if (event.getCode() == KeyCode.ESCAPE && current() != null) {
+            current().textarea.requestFocus();
+        }
+    }
+
+    /** Compiled search pattern and replacement, or null (error shown). */
+    private record ReplaceSpec(Pattern pattern, SearchEngine.Replacement replacement) {
+
+    }
+
+    private ReplaceSpec replaceSpec(Doc d) {
+        String text = searchField.getText();
+        if (text == null || text.isEmpty()) {
+            setSearchCount(d, "Nothing to find");
+            return null;
+        }
+        boolean expert = expertSearch.isSelected();
+        Pattern p;
+        try {
+            p = SearchEngine.compile(text, expert);
+        } catch (PatternSyntaxException ex) {
+            setSearchCount(d, "Invalid regex");
+            return null;
+        }
+        String repl = replaceField.getText() == null ? "" : replaceField.getText();
+        try {
+            return new ReplaceSpec(p, SearchEngine.replacement(repl, expert, p));
+        } catch (IllegalArgumentException ex) {
+            setSearchCount(d, "Invalid replacement");
+            Alert a = new Alert(Alert.AlertType.WARNING, ex.getMessage());
+            a.setHeaderText("Invalid replacement");
+            a.initOwner(window());
+            a.show();
+            return null;
+        }
+    }
+
+    /** True if the document can be changed now (shows a message if not). */
+    private boolean canReplace(Doc d) {
+        if (isReadOnly(d)) {
+            new Alert(Alert.AlertType.INFORMATION, d.name() + " is opened read-only because it has more lines "
+                    + "than the editor can display.").showAndWait();
             return false;
         }
-        TextPos endPos = end <= len
-                ? TextPos.ofLeading(line, end)
-                : TextPos.ofLeading(line + 1, end - len);
-        d.textarea.select(TextPos.ofLeading(line, start), endPos);
-        return true;
+        if (d.model.content().isIndexing()) {
+            new Alert(Alert.AlertType.INFORMATION, "Please wait until the file is completely loaded.").showAndWait();
+            return false;
+        }
+        return !running(d.saveTask) && d.textarea.isEditable();
+    }
+
+    /**
+     * Replaces the selected match (undoable) and selects the next one. If the
+     * selection is not a match, the next match is selected first.
+     */
+    @FXML
+    private void replaceOneAction(ActionEvent event) {
+        Doc d = current();
+        if (d == null || !canReplace(d)) {
+            return;
+        }
+        ReplaceSpec spec = replaceSpec(d);
+        if (spec == null) {
+            return;
+        }
+        if (d.searchResult == null || !samePattern(d.searchResult.pattern(), searchField.getText(),
+                expertSearch.isSelected())) {
+            runSearch(d, true);
+            return;
+        }
+        SelectionSegment sel = d.textarea.getSelection();
+        if (sel != null && !sel.isCollapsed()) {
+            TextPos a = sel.getMin();
+            TextPos b = sel.getMax();
+            Found f = findMatch(d, spec.pattern(), a.index(), a.offset(), true);
+            if (f != null && samePos(f.start(), a) && samePos(f.end(), b)) {
+                // the editor knows only line breaks: CR/LF and CR become LF
+                String repl = spec.replacement().expand(f.match()).replace("\r\n", "\n").replace('\r', '\n');
+                TextPos end = d.textarea.replaceText(a, b, repl);
+                d.textarea.select(end);
+            }
+        }
+        findNext();
+    }
+
+    private static boolean samePos(TextPos p, TextPos q) {
+        return p.index() == q.index() && p.offset() == q.offset();
+    }
+
+    /**
+     * Replaces all matches of the whole document in the background. The
+     * result is written into a working copy of the file, which the document
+     * shows (modified) until it is saved.
+     */
+    @FXML
+    private void replaceAllAction(ActionEvent event) {
+        Doc d = current();
+        if (d == null || !canReplace(d)) {
+            return;
+        }
+        ReplaceSpec spec = replaceSpec(d);
+        if (spec == null) {
+            return;
+        }
+        Alert confirm = new Alert(Alert.AlertType.CONFIRMATION,
+                "Replace all occurrences of \"" + searchField.getText() + "\" with \"" + replaceField.getText()
+                + "\" in " + d.name() + "?\n\nThis cannot be undone with Undo. The file itself is only changed "
+                + "when you save; close without saving to discard the changes.",
+                ButtonType.OK, ButtonType.CANCEL);
+        confirm.setTitle("Replace All");
+        confirm.setHeaderText(null);
+        confirm.initOwner(window());
+        confirm.showAndWait();
+        if (confirm.getResult() != ButtonType.OK) {
+            return;
+        }
+        final Path tmp;
+        try {
+            tmp = createWorkingCopy(d);
+        } catch (IOException ex) {
+            util.showError("Cannot create a temporary file", ex);
+            return;
+        }
+        final DocumentSnapshot snap = d.model.content().snapshot();
+        final DocumentEncoding enc = d.encoding;
+        final int caretLine = d.textarea.getCaretPosition() == null ? 0 : d.textarea.getCaretPosition().index();
+        final int gen = d.generation;
+        d.textarea.setEditable(false);
+        Task<Long> task = new Task<>() {
+            @Override
+            protected Long call() throws Exception {
+                updateMessage("Replacing…");
+                return SearchEngine.replaceAll(snap, spec.pattern(), spec.replacement(), tmp, enc,
+                        (done, total, found) -> {
+                            updateProgress(done, Math.max(total, 1));
+                            updateMessage("Replacing… " + String.format("%,d", found) + " replaced");
+                        }, this::isCancelled);
+            }
+        };
+        Runnable restore = () -> {
+            deleteQuietly(tmp);
+            if (gen == d.generation && d.textarea != null) {
+                d.textarea.setEditable(true);
+            }
+        };
+        task.setOnSucceeded(e -> {
+            Long count = task.getValue();
+            if (gen != d.generation || count == null) {
+                restore.run();
+                return;
+            }
+            if (count == 0) {
+                restore.run();
+                setSearchCount(d, "0 replaced");
+                return;
+            }
+            loadFile(d, d.file, tmp, enc, caretLine);
+            setSearchCount(d, String.format("%,d replaced", count));
+        });
+        task.setOnCancelled(e -> restore.run());
+        task.setOnFailed(e -> {
+            restore.run();
+            Throwable ex = task.getException();
+            util.showError("Error while replacing", ex instanceof Exception x ? x : new Exception(ex));
+        });
+        d.saveTask = task;
+        submit(task);
+    }
+
+    /** New temporary file for the result of "Replace All", next to the file if possible. */
+    private static Path createWorkingCopy(Doc d) throws IOException {
+        Path tmp = null;
+        if (d.file != null && d.file.getParentFile() != null) {
+            try {
+                tmp = Files.createTempFile(d.file.getParentFile().toPath(), "." + d.file.getName() + ".",
+                        ".jeditfx-replace");
+            } catch (IOException ex) {
+                LOG.log(Level.FINE, "Working copy next to the file", ex);
+            }
+        }
+        if (tmp == null) {
+            tmp = Files.createTempFile("jeditfx-", ".replace");
+        }
+        tmp.toFile().deleteOnExit();
+        return tmp;
+    }
+
+    /** Deletes the unsaved result of "Replace All" (the document must be released). */
+    private static void discardWorkingCopy(Doc d) {
+        if (d.workingCopy != null) {
+            deleteQuietly(d.workingCopy);
+            d.workingCopy = null;
+        }
+    }
+
+    private static void deleteQuietly(Path p) {
+        try {
+            Files.deleteIfExists(p);
+        } catch (IOException ex) {
+            LOG.log(Level.FINE, "Deleting " + p, ex);
+        }
     }
 
     // ====================================================== settings / access

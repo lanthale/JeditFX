@@ -23,16 +23,57 @@ import java.util.function.BooleanSupplier;
  */
 public final class OriginalFile implements Closeable {
 
-    /** Lines of one block; continued.get(i) means line i ends with a soft break. */
-    public record Block(List<String> lines, BitSet continued) {
+    /**
+     * Lines of one block; continued.get(i) means line i ends with a soft
+     * break, terminators[i] is the {@link #terminatorText(byte) code} of the
+     * line terminator of line i.
+     */
+    public record Block(List<String> lines, BitSet continued, byte[] terminators) {
 
+        /** Line terminator of line i ("" for a soft break or the end of the file). */
+        public String terminator(int i) {
+            return i < terminators.length ? terminatorText(terminators[i]) : "";
+        }
     }
 
     /** Receives lines read sequentially. */
     @FunctionalInterface
     public interface LineConsumer {
 
-        void line(String text, boolean continued);
+        /**
+         * @param terminator the line terminator in the file: "\n", "\r\n",
+         * "\r", or "" for a soft break and the end of the file
+         */
+        void line(String text, boolean continued, String terminator);
+    }
+
+    private static final byte TERM_NONE = 0;
+    private static final byte TERM_LF = 1;
+    private static final byte TERM_CRLF = 2;
+    private static final byte TERM_CR = 3;
+
+    static String terminatorText(byte code) {
+        return switch (code) {
+            case TERM_LF -> "\n";
+            case TERM_CRLF -> "\r\n";
+            case TERM_CR -> "\r";
+            default -> "";
+        };
+    }
+
+    /** Terminator of a line reported by the {@link LineScanner}. */
+    private byte terminatorCode(byte[] buf, long bufBase, long contentEnd, long nextStart, boolean virtual) {
+        if (virtual) {
+            return TERM_NONE;
+        }
+        long n = nextStart - contentEnd;
+        if (n <= 0) {
+            return TERM_NONE;
+        }
+        if (n > encoding.unitWidth()) {
+            return TERM_CRLF;
+        }
+        return encoding.isLF(buf, (int) (contentEnd - bufBase)) ? TERM_LF : TERM_CR;
     }
 
     private final Path path;
@@ -99,6 +140,7 @@ public final class OriginalFile implements Closeable {
         }
         List<String> lines = new ArrayList<>();
         BitSet cont = new BitSet();
+        byte[][] terms = {new byte[64]};
         CharsetDecoder dec = decoder();
         long[] lineStart = {start};
         LineScanner sc = new LineScanner(encoding);
@@ -106,6 +148,10 @@ public final class OriginalFile implements Closeable {
             if (virtual) {
                 cont.set(lines.size());
             }
+            if (lines.size() == terms[0].length) {
+                terms[0] = Arrays.copyOf(terms[0], terms[0].length * 2);
+            }
+            terms[0][lines.size()] = terminatorCode(buf, start, contentEnd, nextStart, virtual);
             lines.add(decode(dec, buf, (int) (lineStart[0] - start), (int) (contentEnd - start)));
             lineStart[0] = nextStart;
             return true;
@@ -124,7 +170,7 @@ public final class OriginalFile implements Closeable {
             cont.set(lines.size());
             lines.add(decode(dec, buf, (int) (lineStart[0] - start), buf.length));
         }
-        return new Block(lines, cont);
+        return new Block(lines, cont, terms[0]);
     }
 
     private void readFully(ByteBuffer bb, long position) throws IOException {
@@ -311,7 +357,8 @@ public final class OriginalFile implements Closeable {
                 final byte[] b = buf[0];
                 final long bs = base;
                 LineScanner.Sink sink = (contentEnd, nextStart, virtual) -> {
-                    consumer.line(decode(dec, b, (int) (lineStart[0] - bs), (int) (contentEnd - bs)), virtual);
+                    consumer.line(decode(dec, b, (int) (lineStart[0] - bs), (int) (contentEnd - bs)), virtual,
+                            terminatorText(terminatorCode(b, bs, contentEnd, nextStart, virtual)));
                     lineStart[0] = nextStart;
                     return --left[0] > 0;
                 };
@@ -323,7 +370,7 @@ public final class OriginalFile implements Closeable {
                     }
                     if (left[0] > 0) {
                         // last line of the file
-                        consumer.line(decode(dec, b, (int) (lineStart[0] - bs), filled), false);
+                        consumer.line(decode(dec, b, (int) (lineStart[0] - bs), filled), false, "");
                         left[0]--;
                     }
                     return true;

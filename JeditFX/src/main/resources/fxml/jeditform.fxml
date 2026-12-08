@@ -145,13 +145,22 @@
                                        </graphic></Button>
                                  </children>
                               </HBox>
-                              <VBox fx:id="vboxSearchOptions" alignment="CENTER_LEFT" prefWidth="50.0" spacing="3.0">
+                              <VBox fx:id="vboxSearchOptions" alignment="CENTER_LEFT" spacing="3.0">
                                  <children>
-                                    <CheckBox fx:id="expertSearch" mnemonicParsing="false" text="Expert">
-                                       <font>
-                                          <Font size="10.0" />
-                                       </font>
-                                    </CheckBox>
+                                    <HBox alignment="CENTER_LEFT" spacing="6.0">
+                                       <children>
+                                          <CheckBox fx:id="expertSearch" mnemonicParsing="false" text="Expert">
+                                             <font>
+                                                <Font size="10.0" />
+                                             </font>
+                                          </CheckBox>
+                                          <CheckBox fx:id="replaceToggle" mnemonicParsing="false" text="Replace">
+                                             <font>
+                                                <Font size="10.0" />
+                                             </font>
+                                          </CheckBox>
+                                       </children>
+                                    </HBox>
                                     <Label fx:id="searchQuantityLabel" text="0 found">
                                        <font>
                                           <Font size="10.0" />
@@ -159,6 +168,13 @@
                                     </Label>
                                  </children>
                               </VBox>
+                              <HBox fx:id="replaceBox" alignment="CENTER" spacing="3.0">
+                                 <children>
+                                    <TextField fx:id="replaceField" onKeyPressed="#replaceKeyAction" prefWidth="160.0" promptText="Replace with" />
+                                    <Button mnemonicParsing="false" onAction="#replaceOneAction" text="Replace" />
+                                    <Button mnemonicParsing="false" onAction="#replaceAllAction" text="Replace All" />
+                                 </children>
+                              </HBox>
                            </children>
                            <padding>
                               <Insets left="10.0" />

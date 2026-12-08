@@ -171,6 +171,36 @@ public final class FileBackedContent implements BasicTextModel.Content {
         return c;
     }
 
+    /**
+     * Line separator used for edited lines when saving: the first line
+     * terminator of the file, or the one of the platform.
+     */
+    public LineIndex.Terminator separator() {
+        if (index != null && index.terminator() != null) {
+            return index.terminator();
+        }
+        return System.lineSeparator().equals("\r\n") ? LineIndex.Terminator.CRLF : LineIndex.Terminator.LF;
+    }
+
+    /**
+     * Line terminator of a display line as it is written when saving (see
+     * {@link DocumentSnapshot#scanText}): "" for a soft break and for the
+     * last line.
+     */
+    public String terminator(int line) {
+        if (line < 0 || line >= size() - 1 || isContinued(line)) {
+            return "";
+        }
+        int p = pieceAt(line);
+        int local = line - prefix[p];
+        Piece piece = pieces.get(p);
+        if (piece instanceof Piece.Original o && local < o.count() - 1) {
+            int k = o.start() + local;
+            return block(k / LineIndex.BLOCK).terminator(k % LineIndex.BLOCK);
+        }
+        return separator().text();
+    }
+
     /** 0-based physical (real) line number of a display line. */
     public int physicalLine(int line) {
         if (line <= 0) {
@@ -445,6 +475,6 @@ public final class FileBackedContent implements BasicTextModel.Content {
         for (Piece p : pieces) {
             copy.add(p instanceof Piece.Edited e ? e.copy() : p);
         }
-        return new DocumentSnapshot(original, index, copy, size());
+        return new DocumentSnapshot(original, index, copy, size(), separator());
     }
 }

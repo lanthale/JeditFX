@@ -16,6 +16,11 @@ The name is derived from jEdit, which always had trouble with large files becaus
 - Several files in tabs, with a marker for unsaved changes
 - Encoding detection (UTF-8/16/32 with and without BOM, single- and multi-byte charsets)
 - Search with highlighting and next/previous, running in the background over the whole file
+- Replace (checkbox "Replace" next to the search field): replace the selected match (undoable) or all matches
+  of the whole file in the background. Line breaks can be searched and replaced: `\n` = LF, `\r` = CR,
+  `\t` = tab, `\\` = backslash, e.g. `\r\n` → `\n` converts a file from CR/LF to LF. In expert mode the text is
+  a Java regular expression (`\R` = any line break, `$1` = group 1 in the replacement).
+  "Replace All" is written to a working copy; the file itself only changes when it is saved.
 - Syntax highlighting: Java, JavaScript/TypeScript, C/C++/C#, XML/HTML, JSON, CSS, SQL, Python, Shell,
   Properties/INI/YAML, log files
 - macOS: opening files from the Finder ("Open With", double click) and by dropping them on the Dock icon
