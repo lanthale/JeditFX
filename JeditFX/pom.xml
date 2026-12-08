@@ -20,10 +20,11 @@
         <maven.compiler.source>25</maven.compiler.source>
         <maven.compiler.target>25</maven.compiler.target>
         <maven.compiler.release>25</maven.compiler.release>
-        <!-- must match a jfx-static-libs release exactly (StaticFX native build) -->
+        <!-- jfx-static-libs must be built from the same JavaFX release (27.0.1-1 = 27.0.1
+             plus StaticFX patch 1); feature 1.2 is needed from Oracle GraalVM 25.6 on -->
         <javafx.version>27.0.1</javafx.version>
-        <staticfx.feature.version>1.1.1</staticfx.feature.version>
-        <staticfx.libs.version>27.0.1</staticfx.libs.version>
+        <staticfx.feature.version>1.2</staticfx.feature.version>
+        <staticfx.libs.version>27.0.1-1</staticfx.libs.version>
         <reachability.version>1.0.0-RC5</reachability.version>
         <native.maven.plugin.version>1.1.20</native.maven.plugin.version>
         <junit.version>5.11.4</junit.version>

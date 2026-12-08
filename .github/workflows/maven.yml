@@ -17,10 +17,10 @@ permissions:
   contents: write
 
 env:
-  # Newest Oracle GraalVM for JDK 25 (currently 25.0.4 = GraalVM 25.4, which
-  # StaticFX confirms for jfx-static-libs 27.0.1 + jfx-static-feature 1.1.1).
-  # Only public releases can be downloaded: 25.0.5 / 25.5.5 cannot.
-  GRAALVM_JAVA_VERSION: '25'
+  # Newest Oracle GraalVM release for JDK 25 ('25' alone only gives the
+  # older public 25.0.x line). GraalVM 25.6 needs jfx-static-feature 1.2 and
+  # jfx-static-libs 27.0.1-1 (see pom.xml).
+  GRAALVM_JAVA_VERSION: '25i-latest'
 
 jobs:
   build:

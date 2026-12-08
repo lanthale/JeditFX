@@ -29,7 +29,7 @@ Installers (DMG for macOS on Apple Silicon, MSI for Windows, DEB for Linux) are 
 The installers contain a GraalVM native image, so no Java installation is needed and the editor starts in well under a second.
 
 ## Building
-Requirements: Maven and [Oracle GraalVM](https://www.graalvm.org/) for JDK 25 (25.0.4 or later) as `JAVA_HOME`.
+Requirements: Maven and [Oracle GraalVM](https://www.graalvm.org/) 25.6 or later (JDK 25) as `JAVA_HOME`.
 For Windows, the native image needs the Visual Studio build tools and the MSI needs the WiX Toolset;
 for Linux, the GTK 3 development packages.
 
