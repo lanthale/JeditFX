@@ -462,6 +462,60 @@ public final class FileBackedContent implements BasicTextModel.Content {
         modCount++;
     }
 
+    private long unmodifiedCheckedAt = 0;
+    private boolean unmodifiedResult = true;
+
+    /**
+     * True if the text is the same as the text of the file (or empty for a
+     * document without file), e.g. after all edits were undone. Edited lines
+     * are compared with the file; documents with many edited lines are
+     * reported as modified.
+     */
+    public boolean isUnmodified() {
+        if (modCount != unmodifiedCheckedAt) {
+            unmodifiedCheckedAt = modCount;
+            unmodifiedResult = compareWithOriginal();
+        }
+        return unmodifiedResult;
+    }
+
+    private static final int MAX_COMPARED_LINES = 10_000;
+
+    private boolean compareWithOriginal() {
+        if (original == null) {
+            return size() == 1 && getText(0).isEmpty();
+        }
+        int n = index.lineCount();
+        int k = 0; // next line of the file
+        int compared = 0;
+        for (Piece p : pieces) {
+            if (p instanceof Piece.Original o) {
+                if (o.start() != k) {
+                    return false;
+                }
+                k += o.count();
+            } else {
+                Piece.Edited e = (Piece.Edited) p;
+                if (k + e.count() > n) {
+                    return false;
+                }
+                compared += e.count();
+                if (compared > MAX_COMPARED_LINES) {
+                    return false;
+                }
+                for (int i = 0; i < e.count(); i++, k++) {
+                    OriginalFile.Block b = block(k / LineIndex.BLOCK);
+                    int j = k % LineIndex.BLOCK;
+                    if (j >= b.lines().size() || !b.lines().get(j).equals(e.lines.get(i))
+                            || b.continued().get(j) != e.continued.get(i)) {
+                        return false;
+                    }
+                }
+            }
+        }
+        return k == n;
+    }
+
     /** Number of pieces (for tests and diagnostics). */
     int pieceCount() {
         return pieces.size();

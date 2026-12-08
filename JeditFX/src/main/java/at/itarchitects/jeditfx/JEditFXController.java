@@ -42,6 +42,7 @@ import javafx.scene.control.CheckBox;
 import javafx.scene.control.Label;
 import javafx.scene.control.Menu;
 import javafx.scene.control.MenuBar;
+import javafx.scene.control.MenuItem;
 import javafx.scene.control.ProgressBar;
 import javafx.scene.control.RadioMenuItem;
 import javafx.scene.control.SeparatorMenuItem;
@@ -66,6 +67,7 @@ import javafx.stage.Stage;
 import javafx.stage.Window;
 import javafx.util.Duration;
 import jfx.incubator.scene.control.richtext.CodeArea;
+import jfx.incubator.scene.control.richtext.RichTextArea;
 import jfx.incubator.scene.control.richtext.SelectionSegment;
 import jfx.incubator.scene.control.richtext.TextPos;
 import org.kordamp.ikonli.javafx.FontIcon;
@@ -121,6 +123,10 @@ public class JEditFXController implements Initializable {
     private Label searchQuantityLabel;
     @FXML
     private VBox vboxSearchOptions;
+    @FXML
+    private MenuItem undoMenuItem;
+    @FXML
+    private MenuItem redoMenuItem;
     @FXML
     private CheckBox replaceToggle;
     @FXML
@@ -197,7 +203,12 @@ public class JEditFXController implements Initializable {
         }
 
         boolean isDirty() {
-            return workingCopy != null || (model != null && model.content().modCount() != savedModCount);
+            if (workingCopy != null) {
+                return true;
+            }
+            // edits that were all undone again leave the document unmodified
+            return model != null && model.content().modCount() != savedModCount
+                    && !model.content().isUnmodified();
         }
 
         /** Unnamed, unmodified and empty: may be replaced by an opened file. */
@@ -328,11 +339,15 @@ public class JEditFXController implements Initializable {
         area.setFont(Font.font("Monospaced", fontSize));
         area.setSyntaxDecorator(d.decorator);
         area.addEventFilter(KeyEvent.KEY_PRESSED, this::handleEditorKeys);
+        // the editor's own undo/redo keys and the menu use the same code
+        area.getInputMap().registerFunction(RichTextArea.Tag.UNDO, () -> undo(d));
+        area.getInputMap().registerFunction(RichTextArea.Tag.REDO, () -> redo(d));
         m.addListener(ch -> onContentChanged(d));
         d.model = m;
         d.textarea = area;
         d.view.getChildren().setAll(area);
         if (d == current()) {
+            bindUndoMenu(d);
             Platform.runLater(area::requestFocus);
         }
     }
@@ -360,6 +375,7 @@ public class JEditFXController implements Initializable {
         refreshStatus(d);
         updateProgressDisplay();
         showSearchCount(d.searchCountText);
+        bindUndoMenu(d);
         updatingSyntaxMenu = true;
         try {
             Toggle sel = autoSyntaxItem;
@@ -934,16 +950,63 @@ public class JEditFXController implements Initializable {
 
     @FXML
     private void undoAction(ActionEvent event) {
-        if (area() != null) {
-            area().undo();
+        if (!textFieldFocused()) {
+            undo(current());
         }
     }
 
     @FXML
     private void redoAction(ActionEvent event) {
-        if (area() != null) {
-            area().redo();
+        if (!textFieldFocused()) {
+            redo(current());
         }
+    }
+
+    /** The search/replace fields handle their own undo keys. */
+    private boolean textFieldFocused() {
+        return tabbedPane.getScene() != null
+                && tabbedPane.getScene().getFocusOwner() instanceof javafx.scene.control.TextField;
+    }
+
+    /** Set while an undo/redo of the current key event or menu action runs. */
+    private boolean undoRedoBusy;
+
+    private void undo(Doc d) {
+        undoRedo(d, true);
+    }
+
+    private void redo(Doc d) {
+        undoRedo(d, false);
+    }
+
+    private void undoRedo(Doc d, boolean undo) {
+        // the same key stroke may reach the editor and the menu accelerator:
+        // run only once per event
+        if (d == null || d.textarea == null || undoRedoBusy || !d.textarea.isEditable()) {
+            return;
+        }
+        undoRedoBusy = true;
+        Platform.runLater(() -> undoRedoBusy = false);
+        // directly on the model: RichTextArea.undo() would call this method again
+        // (code model: no style resolver needed)
+        TextPos[] sel = undo ? d.model.undo(null) : d.model.redo(null);
+        if (sel != null && sel.length == 2) {
+            d.textarea.select(sel[0], sel[1]);
+        }
+        d.textarea.requestFocus();
+    }
+
+    /** Enables the Undo/Redo menu items according to the document. */
+    private void bindUndoMenu(Doc d) {
+        undoMenuItem.disableProperty().unbind();
+        redoMenuItem.disableProperty().unbind();
+        if (d == null || d.model == null) {
+            undoMenuItem.setDisable(true);
+            redoMenuItem.setDisable(true);
+            return;
+        }
+        undoMenuItem.disableProperty().bind(d.model.undoableProperty().not());
+        redoMenuItem.disableProperty().bind(d.model.redoableProperty().not());
     }
 
     @FXML
