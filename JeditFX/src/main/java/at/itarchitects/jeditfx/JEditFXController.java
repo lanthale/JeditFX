@@ -886,6 +886,25 @@ public class JEditFXController implements Initializable {
         final DocumentEncoding enc = d.encoding;
         final LineIndex.Terminator sep = snap.separator();
         final int caretLine = d.textarea.getCaretPosition() == null ? 0 : d.textarea.getCaretPosition().index();
+        if (d.workingCopy != null && d.model.content().modCount() == d.savedModCount
+                && sameDirectory(d.workingCopy, dest.toPath())) {
+            // unchanged result of "Replace All": move the working copy over
+            // the file instead of writing the whole document again
+            Path copy = d.workingCopy;
+            release(d);
+            try {
+                DocumentSaver.commit(copy, dest.toPath());
+                d.workingCopy = null; // moved, nothing left to delete
+                loadFile(d, dest, caretLine);
+                if (after != null) {
+                    after.run();
+                }
+            } catch (IOException ex) {
+                util.showError("Error writing file " + dest.getAbsolutePath(), ex);
+                loadFile(d, d.file, copy, enc, caretLine);
+            }
+            return;
+        }
         final int gen = d.generation;
         d.textarea.setEditable(false);
 
@@ -1496,8 +1515,9 @@ public class JEditFXController implements Initializable {
         }
         Alert confirm = new Alert(Alert.AlertType.CONFIRMATION,
                 "Replace all occurrences of \"" + searchField.getText() + "\" with \"" + replaceField.getText()
-                + "\" in " + d.name() + "?\n\nThis cannot be undone with Undo. The file itself is only changed "
-                + "when you save; close without saving to discard the changes.",
+                + "\" in " + d.name() + "?\n\nThis cannot be undone with Undo. The result is written into a "
+                + "working copy, which needs free disk space of about the size of the file. The file itself is only "
+                + "changed when you save; close without saving to discard the changes.",
                 ButtonType.OK, ButtonType.CANCEL);
         confirm.setTitle("Replace All");
         confirm.setHeaderText(null);
@@ -1557,6 +1577,12 @@ public class JEditFXController implements Initializable {
         });
         d.saveTask = task;
         submit(task);
+    }
+
+    private static boolean sameDirectory(Path a, Path b) {
+        Path pa = a.toAbsolutePath().normalize().getParent();
+        Path pb = b.toAbsolutePath().normalize().getParent();
+        return pa != null && pa.equals(pb);
     }
 
     /** New temporary file for the result of "Replace All", next to the file if possible. */

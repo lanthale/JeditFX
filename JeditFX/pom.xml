@@ -6,7 +6,7 @@
 
     <groupId>at.ITArchitects</groupId>
     <artifactId>JeditFX</artifactId>
-    <version>1.1.2-SNAPSHOT</version>
+    <version>1.2.0-SNAPSHOT</version>
     
     <description>JeditFX is a simple editor like notepad but support for very large files</description>
 
@@ -14,7 +14,7 @@
         <main-class>at.itarchitects.jeditfx.Main</main-class>        
         <app.name>JeditFX</app.name>        
         <maven.build.timestamp.format>yy.ww.WWkkmm</maven.build.timestamp.format>
-        <app.version>1.1.2</app.version>        
+        <app.version>1.2.0</app.version>        
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <!-- Java 25: JavaFX 27 needs 25, and GraalVM 25 builds the native image -->
         <maven.compiler.source>25</maven.compiler.source>

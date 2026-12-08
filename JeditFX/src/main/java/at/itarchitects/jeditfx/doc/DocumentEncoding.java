@@ -152,6 +152,16 @@ public final class DocumentEncoding {
         return lf.length;
     }
 
+    /** The LF byte of an encoding with unit width 1. */
+    byte lfByte() {
+        return lf[0];
+    }
+
+    /** The CR byte of an encoding with unit width 1. */
+    byte crByte() {
+        return cr[0];
+    }
+
     public boolean isLF(byte[] buf, int pos) {
         return matches(buf, pos, lf);
     }

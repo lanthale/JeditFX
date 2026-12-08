@@ -14,6 +14,7 @@ The name is derived from jEdit, which always had trouble with large files becaus
   the gutter shows the real line numbers
 - Files with more than ~2.1 billion lines are opened read-only up to that limit
 - Several files in tabs, with a marker for unsaved changes
+- Undo/Redo (Edit menu, Cmd/Ctrl+Z and Cmd/Ctrl+Shift+Z); undoing all edits marks the file as unmodified again
 - Encoding detection (UTF-8/16/32 with and without BOM, single- and multi-byte charsets)
 - Search with highlighting and next/previous, running in the background over the whole file
 - Replace (checkbox "Replace" next to the search field): replace the selected match (undoable) or all matches
