@@ -66,6 +66,7 @@
                            <accelerator>
                               <KeyCodeCombination alt="UP" code="O" control="UP" meta="UP" shift="UP" shortcut="DOWN" />
                            </accelerator></MenuItem>
+                        <Menu fx:id="recentMenu" mnemonicParsing="false" text="Open Recent" />
                         <MenuItem mnemonicParsing="false" onAction="#saveFileAction" text="Save">
                            <accelerator>
                               <KeyCodeCombination alt="UP" code="S" control="UP" meta="UP" shift="UP" shortcut="DOWN" />

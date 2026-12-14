@@ -17,6 +17,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.ResourceBundle;
 import java.util.concurrent.ExecutorService;
@@ -113,6 +114,8 @@ public class JEditFXController implements Initializable {
     private MenuBar menuBar;
     @FXML
     private Menu syntaxMenu;
+    @FXML
+    private Menu recentMenu;
     @FXML
     private CheckBox wrapTextCheckBox;
     @FXML
@@ -284,6 +287,8 @@ public class JEditFXController implements Initializable {
         tabbedPane.setTabClosingPolicy(TabPane.TabClosingPolicy.ALL_TABS);
         tabbedPane.getSelectionModel().selectedItemProperty().addListener((obs, o, n) -> onTabSelected());
         buildSyntaxMenu();
+        loadRecentFiles();
+        rebuildRecentMenu();
         installDragAndDrop();
         newDocument();
     }
@@ -587,6 +592,7 @@ public class JEditFXController implements Initializable {
         d.pendingCaretLine = caretLine;
         if (f != null) {
             fileChooser.setInitialDirectory(f.getParentFile());
+            addRecentFile(f);
         }
         d.linesText = "Lines: …";
         d.sizeText = "Size: " + formatSize(source.toFile().length());
@@ -784,6 +790,100 @@ public class JEditFXController implements Initializable {
             Platform.exit();
             System.exit(0);
         });
+    }
+
+    // ============================================================ recent files
+    private static final int MAX_RECENT = 5;
+    private final List<File> recentFiles = new ArrayList<>();
+
+    private static Path recentFilesStore() {
+        return Path.of(System.getProperty("user.home"), ".jeditfx", "recent-files.txt");
+    }
+
+    private void loadRecentFiles() {
+        recentFiles.clear();
+        Path store = recentFilesStore();
+        if (!Files.isRegularFile(store)) {
+            return;
+        }
+        try {
+            for (String line : Files.readAllLines(store, StandardCharsets.UTF_8)) {
+                if (!line.isBlank() && recentFiles.size() < MAX_RECENT) {
+                    recentFiles.add(new File(line.strip()));
+                }
+            }
+        } catch (IOException ex) {
+            Logger.getLogger(JEditFXController.class.getName()).log(Level.FINE, "cannot read recent files", ex);
+        }
+    }
+
+    private void saveRecentFiles() {
+        Path store = recentFilesStore();
+        try {
+            Files.createDirectories(store.getParent());
+            List<String> lines = new ArrayList<>();
+            for (File f : recentFiles) {
+                lines.add(f.getAbsolutePath());
+            }
+            Files.write(store, lines, StandardCharsets.UTF_8);
+        } catch (IOException ex) {
+            Logger.getLogger(JEditFXController.class.getName()).log(Level.FINE, "cannot write recent files", ex);
+        }
+    }
+
+    /** Moves the file to the top of the recent list (max. 5 entries). */
+    private void addRecentFile(File f) {
+        File abs = f.getAbsoluteFile();
+        LinkedHashSet<File> set = new LinkedHashSet<>();
+        set.add(abs);
+        set.addAll(recentFiles);
+        recentFiles.clear();
+        for (File r : set) {
+            if (recentFiles.size() == MAX_RECENT) {
+                break;
+            }
+            recentFiles.add(r);
+        }
+        saveRecentFiles();
+        rebuildRecentMenu();
+    }
+
+    private void rebuildRecentMenu() {
+        if (recentMenu == null) {
+            return;
+        }
+        recentMenu.getItems().clear();
+        if (recentFiles.isEmpty()) {
+            MenuItem none = new MenuItem("No Recent Files");
+            none.setDisable(true);
+            recentMenu.getItems().add(none);
+            return;
+        }
+        for (File f : recentFiles) {
+            MenuItem item = new MenuItem(f.getName() + "  —  " + f.getParent());
+            item.setMnemonicParsing(false);
+            item.setOnAction(e -> {
+                if (f.isFile()) {
+                    openFile(f);
+                } else {
+                    recentFiles.remove(f);
+                    saveRecentFiles();
+                    rebuildRecentMenu();
+                    Alert alert = new Alert(Alert.AlertType.WARNING, "File not found:\n" + f.getAbsolutePath());
+                    alert.initOwner(window());
+                    alert.showAndWait();
+                }
+            });
+            recentMenu.getItems().add(item);
+        }
+        recentMenu.getItems().add(new SeparatorMenuItem());
+        MenuItem clear = new MenuItem("Clear Recent Files");
+        clear.setOnAction(e -> {
+            recentFiles.clear();
+            saveRecentFiles();
+            rebuildRecentMenu();
+        });
+        recentMenu.getItems().add(clear);
     }
 
     @FXML
